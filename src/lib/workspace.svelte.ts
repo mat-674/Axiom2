@@ -96,7 +96,7 @@ class Workspace {
   private toastTimer?: ReturnType<typeof setTimeout>;
   private rpc?: Rpc;
   private transcript = new Transcript();
-  private frame = 0;
+  private streamTimer = 0;
   private channel?: Channel<Wire>;
   private drafts = new Map<string, { text: string; attachments: Attachment[] }>();
   private saveDraft() {
@@ -227,8 +227,8 @@ class Workspace {
     this.model = undefined;
     this.levels = [];
     this.commands = [];
-    cancelAnimationFrame(this.frame);
-    this.frame = 0;
+    clearTimeout(this.streamTimer);
+    this.streamTimer = 0;
   }
   async connect(cwd: string, resume = false) {
     if (this.busy || !cwd) return;
@@ -521,6 +521,8 @@ class Workspace {
     }
   }
   private updateStream() {
+    clearTimeout(this.streamTimer);
+    this.streamTimer = 0;
     this.streaming = this.transcript.streaming();
     this.usage = this.transcript.usage;
   }
@@ -555,12 +557,11 @@ class Workspace {
         this.queued = queuedPrompts(e.steering as string[], e.followUp as string[]);
         break;
       case 'message_update':
-        this.transcript.delta(e.assistantMessageEvent as Delta, e.usage as Usage | undefined);
-        if (!this.frame)
-          this.frame = requestAnimationFrame(() => {
-            this.frame = 0;
-            this.updateStream();
-          });
+        const delta = e.assistantMessageEvent as Delta;
+        this.transcript.delta(delta, e.usage as Usage | undefined);
+        // Flush paragraph boundaries immediately; batch tokens even during continuous output.
+        if (delta.type.endsWith('_end') || delta.delta?.includes('\n\n')) this.updateStream();
+        else if (!this.streamTimer) this.streamTimer = window.setTimeout(() => this.updateStream(), 120);
         break;
       case 'message_end':
         this.transcript.message(e.message as Message);

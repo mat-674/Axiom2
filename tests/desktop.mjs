@@ -167,7 +167,7 @@ server.on('request', async (req, res) => {
     });
     chunk({}, 'tool_calls');
   } else {
-    chunk({ content: 'Поток ' });
+    chunk({ content: '**Поток** ' });
     if (turns > 2) {
       return;
     }
@@ -391,7 +391,7 @@ try {
   assert.equal(turns, 1);
   const footer = page.locator('.footnote');
   await footer.getByText('Сейчас · 130 ток.').waitFor();
-  await page.locator('.partial').filter({ hasText: 'Поток' }).waitFor();
+  await page.locator('.partial strong').filter({ hasText: 'Поток' }).waitFor();
   await page.locator('.md strong').filter({ hasText: 'проверен' }).waitFor();
   await button('Остановить').waitFor({ state: 'hidden' });
   assert.equal(await page.locator('.answer:not(.reasoning) .md').count(), 1);

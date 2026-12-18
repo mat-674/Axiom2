@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Rpc, type Wire } from '../src/lib/rpc.ts';
 import { promptText, Transcript } from '../src/lib/messages.ts';
-import { markdown } from '../src/lib/markdown.ts';
+import { markdown, markdownBlocks } from '../src/lib/markdown.ts';
 import { jsonServers, localServer } from '../src/lib/mcp.ts';
 
 test('correlates reordered responses; prompts handled by an extension need no run', async () => {
@@ -153,4 +153,21 @@ test('markdown cannot inject HTML, navigate, or fetch remote images', () => {
   );
   assert.doesNotMatch(html, /<img|<a[ >]|<script/i);
   assert.match(html, /<strong>ok<\/strong>/);
+  assert.match(html, /role="link".*data-url="https:\/\/example.com\/"/);
+});
+
+test('only web links are actionable, including bare URLs outside code', () => {
+  const html = markdown(
+    'https://example.org/a?x=1&y=2. `https://code.org` [local](file:///x) [run](javascript:alert(1)) [other](app:foo) [relative](./foo)',
+  );
+  assert.equal(html.match(/<button/g)?.length, 1);
+  assert.match(html, /data-url="https:\/\/example.org\/a\?x=1&amp;y=2"/);
+});
+
+test('streamed blocks preserve lists, references and unfinished fences', () => {
+  const text = '# Title\n\n- [one][id]\n- two\n\n[id]: https://example.org\n\n```ts\nlet x';
+  const blocks = markdownBlocks(text);
+  assert.equal(blocks.length, 3);
+  assert.equal(blocks.join(''), markdown(text));
+  assert.deepEqual(markdownBlocks(text + ' = 1;\n```').slice(0, 2), blocks.slice(0, 2));
 });

@@ -9,7 +9,7 @@
     Puzzle,
     SquareTerminal,
   } from '@lucide/svelte';
-  import { markdown } from '../lib/markdown.ts';
+  import { markdown, markdownBlocks } from '../lib/markdown.ts';
   import { promptText, type Row } from '../lib/messages.ts';
   import { splitFiles } from '../lib/attachments.ts';
   let { row, live = false }: { row: Row; live?: boolean } = $props();
@@ -35,6 +35,14 @@
   }
 </script>
 
+{#snippet formatted()}
+  {#if live}
+    {#each markdownBlocks(row.text) as block}{@html block}{/each}
+  {:else}
+    {@html markdown(row.text)}
+  {/if}
+{/snippet}
+
 {#snippet copyButton()}
   <button class="icon copy" aria-label="Копировать" title="Копировать" onclick={copy}>
     {#if copied}<Check size={14} />{:else if copyError}<CircleAlert size={14} />{:else}<Copy size={14} />{/if}
@@ -58,14 +66,14 @@
 {:else if row.kind === 'thinking'}
   <div class="answer reasoning" role="group" aria-label="Размышления">
     <Brain size={17} />
-    <div class="message md">{@html markdown(row.text)}</div>
+    <div class="message md">{@render formatted()}</div>
   </div>
 {:else if row.kind === 'assistant'}
   <div class="answer">
     <img src="/axiom.svg" alt="Axiom2" width="19" height="19" />
     <div class="message">
-      {#if live}<div class="partial">{row.text}</div>{:else}<div class="md">{@html markdown(row.text)}</div>
-        {@render copyButton()}{/if}
+      <div class="md" class:partial={live}>{@render formatted()}</div>
+      {#if !live}{@render copyButton()}{/if}
     </div>
   </div>
 {:else if row.tool}
@@ -182,10 +190,7 @@
     min-width: 0;
     line-height: 1.65;
   }
-  .partial {
-    white-space: pre-wrap;
-  }
-  .partial:after {
+  .partial :global(> p:last-child)::after {
     content: '';
     display: inline-block;
     width: 6px;
@@ -342,8 +347,16 @@
     padding: 6px 12px;
   }
   .md :global(.ref) {
+    display: inline;
+    font: inherit;
     color: var(--accent);
+    text-align: inherit;
+    overflow-wrap: anywhere;
     text-decoration: underline dotted;
+    text-underline-offset: 0.16em;
+  }
+  .md :global(.ref:hover) {
+    text-decoration-style: solid;
   }
   .md :global(> :first-child) {
     margin-top: 0;

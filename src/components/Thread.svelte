@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte';
+  import { invoke, isTauri } from '@tauri-apps/api/core';
   import { ArrowDown, LoaderCircle } from '@lucide/svelte';
   import { ws } from '../lib/workspace.svelte.ts';
   import Message from './Message.svelte';
@@ -7,6 +8,17 @@
   let follow = $state(true);
   let height = $state(0);
   let limit = $state(80);
+  function links(node: HTMLElement) {
+    function open(event: MouseEvent) {
+      if (!(event.target instanceof Element)) return;
+      const url = event.target.closest<HTMLButtonElement>('button.ref')?.dataset.url;
+      if (!url) return;
+      if (isTauri()) void invoke('open_web_link', { url }).catch((e) => ws.notify(String(e)));
+      else window.open(url, '_blank', 'noopener,noreferrer');
+    }
+    node.addEventListener('click', open);
+    return { destroy: () => node.removeEventListener('click', open) };
+  }
   function bottom() {
     if (scroll) {
       follow = true;
@@ -33,7 +45,7 @@
     bind:clientHeight={height}
     onscroll={() => (follow = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 48)}
   >
-    <div class="measure">
+    <div class="measure" use:links>
       {#if ws.rows.length > limit}<button class="secondary previous" onclick={older}>
           Ранее · ещё {Math.min(80, ws.rows.length - limit)}
         </button>{/if}

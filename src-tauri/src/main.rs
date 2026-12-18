@@ -13,6 +13,33 @@ mod terminal;
 
 use tauri::Manager;
 
+#[tauri::command]
+fn open_web_link(url: tauri::Url) -> Result<(), String> {
+    if !matches!(url.scheme(), "http" | "https") || url.host().is_none() {
+        return Err("Разрешены только веб-ссылки".into());
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        let target: Vec<u16> = url.as_str().encode_utf16().chain([0]).collect();
+        // SAFETY: target is a live NUL-terminated URL. No shell command or parameters.
+        let result = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                windows_sys::core::w!("open"),
+                target.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                1,
+            )
+        };
+        if result as isize > 32 {
+            return Ok(());
+        }
+    }
+    Err("Не удалось открыть ссылку в браузере".into())
+}
+
 fn main() {
     let context = tauri::generate_context!();
     #[cfg(windows)]
@@ -36,6 +63,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            open_web_link,
             terminal::terminal_shells,
             terminal::terminal_open,
             terminal::terminal_read,
