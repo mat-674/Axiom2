@@ -663,7 +663,7 @@ main > header {
 .toast {
   position: fixed;
   left: 50%;
-  bottom: 36px;
+  top: 68px;
   transform: translateX(-50%);
   z-index: 10;
   max-width: 76vw;

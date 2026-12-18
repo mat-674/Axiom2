@@ -114,6 +114,9 @@ server.on('request', async (req, res) => {
     if (!JSON.stringify(user).includes('fixture text 271')) issues.push('Missing text attachment');
     if (/drop test|not sent/.test(JSON.stringify(user))) issues.push('Removed attachment was sent');
     if (!JSON.stringify(user).includes('data:image/png;base64,')) issues.push('Missing image');
+  } else if (turns === 3) {
+    const user = input.messages.findLast((m) => m.role === 'user');
+    if (!JSON.stringify(user).includes('Test only.')) issues.push('Missing expanded skill in model request');
   }
   res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
   const usage = {
@@ -149,8 +152,8 @@ server.on('request', async (req, res) => {
     chunk({ content: 'CodeGraph вызван' });
     chunk({}, 'stop');
   } else if (turns === 1) {
-    chunk({ reasoning_content: 'Сверяю ' });
-    chunk({ reasoning_content: 'имя файла' });
+    chunk({ reasoning_content: '**Сверяю имя файла**\n\n' });
+    chunk({ reasoning_content: 'Проверю `sample.txt` перед ответом.' });
     await delay(800);
     chunk({
       tool_calls: [
@@ -336,6 +339,16 @@ try {
   await page.locator('.toast').waitFor({ state: 'hidden' });
   await page.screenshot({ path: screenshot('project') });
   const prompt = page.getByLabel('Сообщение', { exact: true });
+  const height = () => prompt.evaluate((el) => el.clientHeight);
+  const initial = await height();
+  await prompt.fill('Строка 1\nСтрока 2');
+  assert.ok((await height()) > initial);
+  await prompt.fill('Переносы по ширине '.repeat(30));
+  assert.ok((await height()) > 2 * initial);
+  await prompt.fill('Длинный текст\n'.repeat(100));
+  assert.ok(await prompt.evaluate((el) => el.scrollHeight > el.clientHeight));
+  await prompt.fill('');
+  assert.equal(await height(), initial);
   if (existsSync(demo)) {
     await prompt.fill('/rpc-in');
     await page.locator('.slash-menu').getByText('/rpc-input', { exact: true }).click();
@@ -372,22 +385,26 @@ try {
   await button('Убрать sample.png').waitFor();
   await prompt.fill('Прочитай sample.txt');
   await prompt.press('Enter');
-  await page.locator('.reasoning').filter({ hasText: 'Сверяю имя файла' }).waitFor();
+  const thinking = page.getByRole('group', { name: 'Размышления' });
+  await thinking.locator('strong').filter({ hasText: 'Сверяю имя файла' }).waitFor();
+  await thinking.locator('code').filter({ hasText: 'sample.txt' }).waitFor();
   assert.equal(turns, 1);
-  await text('Сейчас · 130 ток.').waitFor();
+  const footer = page.locator('.footnote');
+  await footer.getByText('Сейчас · 130 ток.').waitFor();
   await page.locator('.partial').filter({ hasText: 'Поток' }).waitFor();
   await page.locator('.md strong').filter({ hasText: 'проверен' }).waitFor();
   await button('Остановить').waitFor({ state: 'hidden' });
-  assert.equal(await page.locator('.md').count(), 1);
+  assert.equal(await page.locator('.answer:not(.reasoning) .md').count(), 1);
   await page.locator('.user img').waitFor();
   assert.deepEqual(issues, []);
   assert.equal(await page.locator('.reasoning').count(), 1);
-  await text('За чат · 260 ток.').waitFor();
-  assert.equal(await text('Запрос · 130 ток.').count(), 2);
-  assert.equal(await text('Выход 20 (из них на размышления 6)').count(), 2);
+  await footer.getByText('За чат · 260 ток.').waitFor();
+  await footer.getByText('Запрос · 130 ток.').waitFor();
+  await footer.getByText('Выход 20 (из них на размышления 6)').waitFor();
+  assert.equal(await page.locator('.history .tokens').count(), 0);
   await page.locator('.fold-head').filter({ hasText: 'read' }).first().click();
   await page.getByText('Axiom2 sample', { exact: false }).first().waitFor();
-  await checkFont('.md p', 'IBM Plex Sans Variable', '400', 'Привет');
+  await checkFont('.answer:not(.reasoning) .md p', 'IBM Plex Sans Variable', '400', 'Привет');
   await checkFont('#prompt', 'IBM Plex Sans Variable', '400', 'Сообщение');
   await checkFont('.output pre', 'IBM Plex Mono', '400', 'Файл');
   await page.screenshot({ path: screenshot('chat') });
@@ -410,6 +427,19 @@ try {
   assert.equal(await prompt.inputValue(), `/skill:${skill} Сохрани черновик`);
   assert.equal(await prompt.evaluate((el) => el === document.activeElement), true);
   assert.equal(turns, 2);
+  await prompt.press('Enter');
+  await page.locator('.partial').filter({ hasText: 'Поток' }).waitFor();
+  const skillMessage = page.locator('.user').filter({ hasText: 'Сохрани черновик' });
+  await skillMessage.getByText(`/skill:${skill}`, { exact: true }).waitFor();
+  assert.doesNotMatch(await skillMessage.textContent(), /Test only|SKILL\.md|<skill/);
+  await page.screenshot({ path: screenshot('skill-message') });
+  const queued = `/skill:${skill} На потом`;
+  await prompt.fill(queued);
+  await prompt.press('Enter');
+  await text(`В очереди: 1 · ${queued}`).waitFor();
+  await page.keyboard.press('Escape');
+  await button('Остановить').waitFor({ state: 'hidden' });
+  assert.equal(await prompt.inputValue(), queued);
   await prompt.fill('');
   await button('Расширения').click();
   await button('Удалить').click();
@@ -439,11 +469,9 @@ try {
   await text('Над чем поработаем?').waitFor();
   await page.locator('button.chat').filter({ hasText: 'Прочитай sample.txt' }).click();
   await page.locator('.md strong').filter({ hasText: 'проверен' }).waitFor();
-  await prompt.fill('Остановить ответ');
-  await prompt.press('Enter');
-  await page.locator('.partial').filter({ hasText: 'Поток' }).waitFor();
-  await page.keyboard.press('Escape');
-  await button('Остановить').waitFor({ state: 'hidden' });
+  await thinking.locator('strong').filter({ hasText: 'Сверяю имя файла' }).waitFor();
+  await skillMessage.getByText(`/skill:${skill}`, { exact: true }).waitFor();
+  assert.doesNotMatch(await skillMessage.textContent(), /Test only|SKILL\.md|<skill/);
   await button('Провайдеры').click();
   await button('Дублировать без ключа').click();
   assert.equal(await page.getByLabel('API-ключ', { exact: true }).inputValue(), '');

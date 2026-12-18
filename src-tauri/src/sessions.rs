@@ -39,6 +39,42 @@ fn linked(meta: &fs::Metadata) -> bool {
     meta.is_symlink()
 }
 
+// Pi stores the expanded skill in the first user message, not the slash command.
+fn skill_prompt(text: &str) -> Option<(&str, &str)> {
+    let (header, body) = text.strip_prefix("<skill name=\"")?.split_once('\n')?;
+    let (name, path) = header
+        .trim_end_matches('\r')
+        .strip_suffix("\">")?
+        .split_once("\" location=\"")?;
+    if name.is_empty() || path.is_empty() || name.contains('"') || path.contains('"') {
+        return None;
+    }
+    body.match_indices("\n</skill>").find_map(|(i, tag)| {
+        let rest = &body[i + tag.len()..];
+        if rest.is_empty() {
+            return Some((name, ""));
+        }
+        let prompt = rest
+            .strip_prefix("\n\n")
+            .or_else(|| rest.strip_prefix("\r\n\r\n"))?;
+        Some((name, prompt))
+    })
+}
+
+fn prompt_title(text: &str) -> String {
+    let skill = skill_prompt(text);
+    let prompt = skill.map_or(text, |(_, prompt)| prompt);
+    // Axiom appends UTF-8 files as fenced sections. Keep their contents out of titles.
+    let prompt = prompt
+        .split_once("\n\nФайл: \"")
+        .map_or(prompt, |(head, _)| head);
+    match skill {
+        Some((name, _)) if prompt.is_empty() => format!("/skill:{name}"),
+        Some((name, _)) => format!("/skill:{name} {prompt}"),
+        None => prompt.to_owned(),
+    }
+}
+
 fn summarize(file: &Path, cwd: &Path) -> Option<Session> {
     let meta = file.symlink_metadata().ok()?;
     if file.extension()? != "jsonl" || linked(&meta) || !meta.is_file() {
@@ -91,12 +127,7 @@ fn summarize(file: &Path, cwd: &Path) -> Option<Session> {
                         .iter()
                         .find_map(|block| block["text"].as_str())
                 })
-                // Axiom appends UTF-8 files as fenced sections. Keep their contents out of titles.
-                .map(|s| {
-                    s.split_once("\n\nФайл: \"")
-                        .map_or(s, |(head, _)| head)
-                        .to_owned()
-                });
+                .map(prompt_title);
         }
     }
     let text = title.or(prompt).unwrap_or_else(|| "Чат Pi".into());
@@ -212,6 +243,16 @@ mod tests {
         )
         .unwrap();
         assert_eq!(summarize(&path, Path::new("a")).unwrap().title, "Проверь");
+    }
+
+    #[test]
+    fn skill_titles_exclude_instructions_and_paths() {
+        let skill = "<skill name=\"review\" location=\"C:\\test\\SKILL.md\">\nprivate\n</skill>";
+        assert_eq!(prompt_title(skill), "/skill:review");
+        let text = format!("{skill}\n\nПроверь\n\nФайл: \"notes.txt\"\n```\nfile\n```");
+        assert_eq!(prompt_title(&text), "/skill:review Проверь");
+        let example = format!("Пример: {skill}");
+        assert_eq!(prompt_title(&example), example);
     }
 
     #[test]

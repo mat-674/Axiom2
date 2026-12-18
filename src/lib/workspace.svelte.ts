@@ -3,7 +3,16 @@ import { open } from '@tauri-apps/plugin-dialog';
 import { stopTerminals } from './terminal.svelte.ts';
 import { attach, promptContent, type Attachment } from './attachments.ts';
 import { Rpc, type Wire } from './rpc.ts';
-import { clean, Transcript, type Row, type Message, type Delta, type ToolEvent } from './messages.ts';
+import {
+  clean,
+  promptText,
+  splitSkill,
+  Transcript,
+  type Row,
+  type Message,
+  type Delta,
+  type ToolEvent,
+} from './messages.ts';
 import {
   basename,
   errorText,
@@ -19,6 +28,10 @@ import {
   type Stats,
   type Usage,
 } from './types.ts';
+
+function queuedPrompts(steering: string[], followUp: string[]) {
+  return [...steering, ...followUp].map((text) => promptText(splitSkill(text)));
+}
 
 // Keep the unscoped recent-folder key for the shared terminal profile.
 const recentKey = (profile: Profile) => (profile === 'shared' ? 'recent' : 'recent:axiom');
@@ -57,15 +70,12 @@ class Workspace {
   sessions = $state.raw<Session[]>([]);
   file = $state('');
   name = $state('');
-  title = $derived(
-    this.name ||
-      this.sessions.find((s) => s.file === this.file)?.title ||
-      this.rows
-        .find((r) => r.kind === 'user')
-        ?.text.split('\n\nФайл: "', 1)[0]
-        .slice(0, 80) ||
-      'Новый чат',
-  );
+  title = $derived.by(() => {
+    const title = this.name || this.sessions.find((s) => s.file === this.file)?.title;
+    if (title) return title;
+    const first = this.rows.find((row) => row.kind === 'user');
+    return (first && promptText(first).split('\n\nФайл: "', 1)[0].slice(0, 80)) || 'Новый чат';
+  });
   models = $state.raw<LiveModel[]>([]);
   model = $state.raw<LiveModel | undefined>();
   routable = $derived(
@@ -77,6 +87,7 @@ class Workspace {
   commands = $state.raw<Command[]>([]);
   providers = $state.raw<Provider[]>([]);
   stats = $state.raw<Stats>({});
+  usage = $state.raw<Transcript['usage']>();
   dialogs = $state<Dialog[]>([]);
   statuses = $state<Record<string, string>>({});
   widgets = $state<Record<string, string>>({});
@@ -210,6 +221,7 @@ class Workspace {
     this.name = '';
     this.file = '';
     this.stats = {};
+    this.usage = undefined;
     this.phase = '';
     this.models = [];
     this.model = undefined;
@@ -303,7 +315,7 @@ class Workspace {
     this.transcript = new Transcript();
     for (const msg of history.messages) this.transcript.message(msg, true);
     this.rows = this.transcript.rows.slice();
-    this.streaming = [];
+    this.updateStream();
     await this.list(rpc);
   }
   private async list(rpc: Rpc) {
@@ -464,7 +476,8 @@ class Workspace {
     if (!this.rpc || !this.running) return;
     try {
       const pending = await this.rpc.call<{ steering: string[]; followUp: string[] }>('clear_queue');
-      this.draft = [...pending.steering, ...pending.followUp, this.draft].filter(Boolean).join('\n');
+      const drafts = queuedPrompts(pending.steering, pending.followUp);
+      this.draft = [...drafts, this.draft].filter(Boolean).join('\n');
       await this.rpc.call('abort');
     } catch (e) {
       this.error = errorText(e);
@@ -507,6 +520,10 @@ class Workspace {
         break;
     }
   }
+  private updateStream() {
+    this.streaming = this.transcript.streaming();
+    this.usage = this.transcript.usage;
+  }
   private event(e: Wire) {
     switch (e.type) {
       case 'disconnected':
@@ -535,19 +552,19 @@ class Workspace {
         this.phase = 'Pi работает';
         break;
       case 'queue_update':
-        this.queued = [...(e.steering as string[]), ...(e.followUp as string[])];
+        this.queued = queuedPrompts(e.steering as string[], e.followUp as string[]);
         break;
       case 'message_update':
         this.transcript.delta(e.assistantMessageEvent as Delta, e.usage as Usage | undefined);
         if (!this.frame)
           this.frame = requestAnimationFrame(() => {
             this.frame = 0;
-            this.streaming = this.transcript.streaming();
+            this.updateStream();
           });
         break;
       case 'message_end':
         this.transcript.message(e.message as Message);
-        this.streaming = this.transcript.streaming();
+        this.updateStream();
         this.rows = this.transcript.rows.slice();
         break;
       case 'tool_execution_start':

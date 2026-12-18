@@ -1,46 +1,70 @@
 <script lang="ts">
-  import type { Stats, Usage } from '../lib/types.ts';
+  import { CircleGauge } from '@lucide/svelte';
+  import type { Transcript } from '../lib/messages.ts';
+  import type { Stats, TokenCounts } from '../lib/types.ts';
 
-  let { usage, stats, live = false }: { usage?: Usage; stats?: Stats; live?: boolean } = $props();
-  const tokens = $derived(usage ?? stats?.tokens);
-  const total = $derived(usage?.totalTokens ?? stats?.tokens?.total);
-  const cost = $derived(usage?.cost?.total ?? stats?.cost);
-  const number = (n?: number) => n?.toLocaleString('ru') ?? '—';
+  let { usage, stats }: { usage: Transcript['usage']; stats: Stats } = $props();
+  const context = $derived(stats.contextUsage);
+  const number = (n?: number | null) => n?.toLocaleString('ru') ?? '—';
+  function breakdown(tokens: TokenCounts, cost?: number) {
+    return [
+      `Вход без кэша: ${number(tokens.input)}`,
+      `Выход: ${number(tokens.output)}`,
+      `Из кэша: ${number(tokens.cacheRead)}`,
+      `В кэш: ${number(tokens.cacheWrite)}`,
+      cost ? `Стоимость: $${cost.toFixed(4)}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+  }
 </script>
 
-{#if tokens && total}
-  <div class="tokens" class:session={!!stats}>
-    <span>{stats ? 'За чат' : live ? 'Сейчас' : 'Запрос'} · {number(total)} ток.</span>
-    <span title="Вход без кэша">Вход {number(tokens.input)}</span>
+<div class="tokens">
+  {#if usage}
+    <span class="total" title={breakdown(usage, usage.cost?.total)}>
+      {usage.live ? 'Сейчас' : 'Запрос'} · {number(usage.totalTokens)} ток.
+    </span>
+    <span title="Вход без кэша">Вход {number(usage.input)}</span>
     <span>
-      Выход {number(tokens.output)}{usage?.reasoning
+      Выход {number(usage.output)}{usage.reasoning
         ? ` (из них на размышления ${number(usage.reasoning)})`
         : ''}
     </span>
-    {#if tokens.cacheRead}<span>Из кэша {number(tokens.cacheRead)}</span>{/if}
-    {#if tokens.cacheWrite}<span>В кэш {number(tokens.cacheWrite)}</span>{/if}
-    {#if cost && cost > 0}<span title="Оценка Pi по тарифу модели">${cost.toFixed(4)}</span>{/if}
-  </div>
-{/if}
+    {#if usage.cacheRead}<span>Из кэша {number(usage.cacheRead)}</span>{/if}
+    {#if usage.cacheWrite}<span>В кэш {number(usage.cacheWrite)}</span>{/if}
+  {/if}
+  {#if stats.tokens?.total}
+    <span class="total" title={breakdown(stats.tokens, stats.cost)}>
+      За чат · {number(stats.tokens.total)} ток.
+    </span>
+    {#if stats.cost && stats.cost > 0}<span title="Оценка Pi по тарифу модели">
+        ${stats.cost.toFixed(4)}
+      </span>{/if}
+  {/if}
+  {#if context?.percent != null}
+    <span class="context" title={`Контекст: ${number(context.tokens)} / ${number(context.contextWindow)}`}>
+      <CircleGauge size={13} />Контекст {Math.round(context.percent)}%
+    </span>
+  {/if}
+</div>
 
 <style>
   .tokens {
     display: flex;
+    justify-content: center;
+    align-items: center;
     flex-wrap: wrap;
-    font-size: 11px;
     font-variant-numeric: tabular-nums;
-    color: var(--muted);
-    margin: 4px 0 14px 32px;
-    line-height: 1.5;
     gap: 2px 12px;
     user-select: text;
   }
-  .tokens span:first-child {
+  .total {
     color: var(--sub);
     font-weight: 500;
   }
-  .session {
-    margin: 6px 12px 0;
-    justify-content: center;
+  .context {
+    display: flex;
+    align-items: center;
+    gap: 5px;
   }
 </style>

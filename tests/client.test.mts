@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Rpc, type Wire } from '../src/lib/rpc.ts';
-import { Transcript } from '../src/lib/messages.ts';
+import { promptText, Transcript } from '../src/lib/messages.ts';
 import { markdown } from '../src/lib/markdown.ts';
 import { jsonServers, localServer } from '../src/lib/mcp.ts';
 
@@ -63,13 +63,43 @@ test('final blocks replace deltas; tool output stays with the correct invocation
   assert.equal(t.rows[2].tool?.duration, 42);
 });
 
-test('live thinking and cumulative token snapshots are replaced once by the final message', () => {
+test('expanded Pi skills become a label plus the original prompt in live and restored chats', () => {
+  const block = '<skill name="review" location="C:\\My skills\\SKILL.md">\nprivate\n\ninstructions\n</skill>';
+  const text = 'Проверь\nвот это\n\nФайл: "demo.txt"\n```\ntext\n```';
+  const t = new Transcript();
+  t.message({ role: 'user', content: block });
+  assert.deepEqual(t.rows[0], { kind: 'user', skill: 'review', text: '' });
+  assert.equal(promptText(t.rows[0]), '/skill:review');
+  t.message(
+    {
+      role: 'user',
+      content: [
+        { type: 'text', text: `${block}\n\n${text}` },
+        { type: 'image', mimeType: 'image/png', data: 'abc' },
+      ],
+    },
+    true,
+  );
+  assert.deepEqual(t.rows[1], { kind: 'user', skill: 'review', text, images: ['data:image/png;base64,abc'] });
+  assert.equal(promptText(t.rows[1]), `/skill:review ${text}`);
+  t.message({ role: 'user', content: `${block}\n\nHello`.replaceAll('\n', '\r\n') });
+  assert.equal(t.rows[2].text, 'Hello');
+  for (const content of [block.slice(0, -3), `Example: ${block}`, `${block} trailing`, '/skill:unknown']) {
+    t.message({ role: 'user', content });
+    assert.deepEqual(t.rows.at(-1), { kind: 'user', text: content });
+  }
+  t.message({ role: 'assistant', content: block });
+  assert.deepEqual(t.rows.at(-1), { kind: 'assistant', text: block });
+});
+
+test('live and final usage stay separate from thinking and answer rows', () => {
   const t = new Transcript();
   const usage = { input: 20, output: 4, reasoning: 2, cacheRead: 10, cacheWrite: 0, totalTokens: 34 };
   t.delta({ type: 'thinking_delta', contentIndex: 0, delta: 'one' }, usage);
   t.delta({ type: 'thinking_delta', contentIndex: 0, delta: ' two' }, usage);
   assert.equal(t.streaming()[0].text, 'one two');
-  assert.deepEqual(t.streaming()[1].usage, usage);
+  assert.equal(t.streaming().length, 1);
+  assert.deepEqual(t.usage, { ...usage, live: true });
   t.message({
     role: 'assistant',
     usage,
@@ -82,9 +112,13 @@ test('live thinking and cumulative token snapshots are replaced once by the fina
   assert.deepEqual(t.streaming(), []);
   assert.deepEqual(
     t.rows.map((r) => r.kind),
-    ['thinking', 'assistant', 'usage'],
+    ['thinking', 'assistant'],
   );
-  assert.equal(t.rows[2].usage?.totalTokens, 34);
+  assert.deepEqual(t.usage, { ...usage, live: false });
+  t.message({ role: 'user', content: 'next' });
+  assert.equal(t.usage, undefined);
+  t.message({ role: 'assistant', usage, content: 'restored' }, true);
+  assert.deepEqual(t.usage, { ...usage, live: false });
 });
 
 test('MCP program and argv keep Windows paths and quoted arguments separate', () => {

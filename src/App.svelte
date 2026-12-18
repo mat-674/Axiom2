@@ -40,6 +40,7 @@
   import Composer from './components/Composer.svelte';
   import Signature from './components/Signature.svelte';
   import Thread from './components/Thread.svelte';
+  import TokenUsage from './components/TokenUsage.svelte';
 
   let collapsed = $state(false);
   let light = $state(localStorage.getItem('theme') === 'light');
@@ -49,6 +50,7 @@
   let search = $state<HTMLInputElement>();
   let expanded = $state(true);
   const empty = $derived(!ws.rows.length && !ws.streaming.length && !ws.running && !ws.sending);
+  const status = $derived(Object.values(ws.statuses).filter(Boolean).join(' · '));
   const current = $derived(ws.sessions.filter((s) => s.title.toLowerCase().includes(query.toLowerCase())));
   const shortcuts = [
     {
@@ -404,11 +406,17 @@
             {/if}
           </div>
         </section>
-        <div class="footnote ellipsis">
-          {Object.values(ws.statuses).filter(Boolean).join(' · ') ||
-            (ws.model
-              ? `${ws.providerName(ws.model.provider)} · ${ws.model.id}`
-              : 'Выберите модель или добавьте своего провайдера')}
+        <div class="footnote">
+          {#if ws.usage || ws.stats.tokens?.total}
+            <TokenUsage usage={ws.usage} stats={ws.stats} />
+          {:else if !status}
+            <div class="ellipsis">
+              {ws.model
+                ? `${ws.providerName(ws.model.provider)} · ${ws.model.id}`
+                : 'Выберите модель или добавьте своего провайдера'}
+            </div>
+          {/if}
+          {#if status}<div class="ellipsis">{status}</div>{/if}
         </div>
       {/if}
     </div>

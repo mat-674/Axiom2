@@ -9,14 +9,12 @@
     ListPlus,
     LoaderCircle,
     CornerDownLeft,
-    CircleGauge,
     Paperclip,
     FileText,
     X,
   } from '@lucide/svelte';
-  import { onMount, tick } from 'svelte';
+  import { onMount } from 'svelte';
   import ModelPicker from './ModelPicker.svelte';
-  import TokenUsage from './TokenUsage.svelte';
   import { ws } from '../lib/workspace.svelte.ts';
   import { imageUrl } from '../lib/attachments.ts';
   import { levelName } from '../lib/models.ts';
@@ -33,7 +31,6 @@
       ? ws.commands.filter((c) => c.name.toLowerCase().includes(ws.draft.slice(1).toLowerCase())).slice(0, 7)
       : [],
   );
-  const context = $derived(ws.stats.contextUsage);
   const disabled = $derived(!ws.ready || ws.connecting || ws.changing || ws.sending || ws.attaching);
   const hasContent = $derived(!!ws.draft.trim() || ws.attachments.length > 0);
   const canSend = $derived(!disabled && hasContent && (ws.routable || ws.draft.startsWith('/')));
@@ -42,9 +39,6 @@
     void ws.attachFiles(Array.from(list));
     input.focus();
   }
-  const details = $derived(
-    `Контекст: ${context?.tokens?.toLocaleString('ru') ?? '—'} / ${context?.contextWindow?.toLocaleString('ru') ?? '—'}\nВсего токенов: ${ws.stats.tokens?.total?.toLocaleString('ru') ?? '—'}\nСтоимость: $${ws.stats.cost?.toFixed(4) ?? '—'}`,
-  );
   onMount(() => {
     input.focus();
   });
@@ -86,15 +80,6 @@
       send();
     }
   }
-  $effect(() => {
-    const draft = ws.draft;
-    tick().then(() => {
-      if (input) {
-        input.style.height = 'auto';
-        input.style.height = Math.min(175, Math.max(58, draft ? input.scrollHeight : 58)) + 'px';
-      }
-    });
-  });
 </script>
 
 <div class="compose">
@@ -174,7 +159,7 @@
       placeholder={ws.running
         ? 'Уточните задачу, пока Pi работает…'
         : 'Опишите задачу или введите / для команд…'}
-      rows="2"></textarea>
+      rows="1"></textarea>
     <div class="controls">
       <input
         type="file"
@@ -256,8 +241,6 @@
         <button class="stop" title="Остановить · Esc" aria-label="Остановить" onclick={() => ws.abort()}>
           <Square size={13} fill="currentColor" />
         </button>
-      {:else if context?.percent != null}
-        <span class="usage" title={details}><CircleGauge size={14} />{Math.round(context.percent)}%</span>
       {/if}
       {#if !ws.running || hasContent}
         <button class="send" aria-label="Отправить" disabled={!canSend} onclick={send}>
@@ -269,7 +252,6 @@
       {/if}
     </div>
   </div>
-  <TokenUsage stats={ws.stats} />
 </div>
 {#if picker}<ModelPicker close={() => (picker = false)} {providers} />{/if}
 
@@ -310,8 +292,11 @@
     resize: none;
     display: block;
     padding: 0 18px;
-    min-height: 58px;
-    margin: 17px 0 9px;
+    field-sizing: content;
+    min-height: 1lh;
+    max-height: min(12lh, 35cqh);
+    overflow-y: auto;
+    margin: 15px 0 12px;
   }
   .attachments {
     display: flex;
@@ -375,14 +360,6 @@
     cursor: pointer;
     opacity: 0;
   }
-  .usage {
-    display: flex;
-    gap: 5px;
-    font-size: 11px;
-    align-items: center;
-    color: var(--muted);
-    margin: 0 10px;
-  }
   .controls .send,
   .controls .stop {
     width: 32px;
@@ -437,9 +414,6 @@
     overflow: auto;
   }
   @media (max-width: 980px) {
-    .usage {
-      display: none;
-    }
     .mode {
       font-size: 0 !important;
     }

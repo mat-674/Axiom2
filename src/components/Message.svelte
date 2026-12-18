@@ -6,15 +6,14 @@
     CircleAlert,
     Copy,
     LoaderCircle,
+    Puzzle,
     SquareTerminal,
   } from '@lucide/svelte';
   import { markdown } from '../lib/markdown.ts';
-  import type { Row } from '../lib/messages.ts';
+  import { promptText, type Row } from '../lib/messages.ts';
   import { splitFiles } from '../lib/attachments.ts';
-  import TokenUsage from './TokenUsage.svelte';
   let { row, live = false }: { row: Row; live?: boolean } = $props();
-  let open = $state<boolean>();
-  const expanded = $derived(open ?? (row.kind === 'thinking' && !row.historical));
+  let expanded = $state(false);
   let copied = $state(false);
   let copyError = $state(false);
   let limit = $state(24000);
@@ -24,7 +23,7 @@
   );
   async function copy() {
     try {
-      await navigator.clipboard.writeText(row.text);
+      await navigator.clipboard.writeText(promptText(row));
       copied = true;
     } catch {
       copyError = true;
@@ -46,7 +45,9 @@
   <div class="user">
     {@render copyButton()}
     <div>
-      {prompt.text}{#each prompt.files as file}<details>
+      {#if row.skill}<div class="skill" class:withText={!!prompt.text}>
+          <Puzzle size={14} />/skill:{row.skill}
+        </div>{/if}{prompt.text}{#each prompt.files as file}<details>
           <summary>{file.name}</summary>
           <pre>{file.text}</pre>
         </details>{/each}{#if row.images}<div class="images">
@@ -54,8 +55,11 @@
         </div>{/if}
     </div>
   </div>
-{:else if row.kind === 'usage'}
-  <TokenUsage usage={row.usage} {live} />
+{:else if row.kind === 'thinking'}
+  <div class="answer reasoning" role="group" aria-label="Размышления">
+    <Brain size={17} />
+    <div class="message md">{@html markdown(row.text)}</div>
+  </div>
 {:else if row.kind === 'assistant'}
   <div class="answer">
     <img src="/axiom.svg" alt="Axiom2" width="19" height="19" />
@@ -64,22 +68,17 @@
         {@render copyButton()}{/if}
     </div>
   </div>
-{:else if row.tool || row.kind === 'thinking'}
-  <div class="fold" class:failed={row.tool?.state === 'failed'}>
-    <button class="fold-head" aria-expanded={expanded} onclick={() => (open = !expanded)}>
-      {#if !row.tool}<Brain size={15} /><span>Размышления</span>
-      {:else}
-        {#if row.tool.state === 'running'}<LoaderCircle class="spin" size={14} />
-        {:else if row.tool.state === 'failed'}<CircleAlert size={14} />
-        {:else}<SquareTerminal size={15} />{/if}
-        <span>{row.tool.name}</span><code class="ellipsis">{summary}</code>
-        {#if row.tool.duration !== undefined}<small>{(row.tool.duration / 1000).toFixed(2)} с</small>{/if}
-      {/if}
+{:else if row.tool}
+  <div class="fold" class:failed={row.tool.state === 'failed'}>
+    <button class="fold-head" aria-expanded={expanded} onclick={() => (expanded = !expanded)}>
+      {#if row.tool.state === 'running'}<LoaderCircle class="spin" size={14} />
+      {:else if row.tool.state === 'failed'}<CircleAlert size={14} />
+      {:else}<SquareTerminal size={15} />{/if}
+      <span>{row.tool.name}</span><code class="ellipsis">{summary}</code>
+      {#if row.tool.duration !== undefined}<small>{(row.tool.duration / 1000).toFixed(2)} с</small>{/if}
       <ChevronRight class={expanded ? 'rotate' : ''} size={13} />
     </button>
-    {#if expanded && row.kind === 'thinking'}
-      <div class="reasoning">{row.text}</div>
-    {:else if expanded}
+    {#if expanded}
       <div class="output">
         {#if args}<pre class="args">{JSON.stringify(args, null, 2).slice(0, limit)}</pre>{/if}
         {#if row.text}<pre>{row.text.slice(0, limit)}</pre>
@@ -91,7 +90,7 @@
             Показать ещё
           </button>{/if}
       </div>
-    {:else if row.tool?.state === 'running' && row.text}
+    {:else if row.tool.state === 'running' && row.text}
       <div class="progress">{row.text.trimEnd().slice(-320).split('\n').slice(-3).join('\n')}</div>
     {/if}
   </div>
@@ -122,6 +121,16 @@
     padding: 12px 17px;
     line-height: 1.55;
     white-space: pre-wrap;
+  }
+  .skill {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--accent);
+    font: 500 var(--mono-size)/1.5 var(--mono);
+  }
+  .skill.withText {
+    margin-bottom: 5px;
   }
   details {
     margin-top: 6px;
@@ -190,7 +199,18 @@
     margin-left: 24px;
     color: var(--sub);
   }
-  .reasoning,
+  .reasoning {
+    color: var(--sub);
+    gap: 15px;
+  }
+  .reasoning :global(.lucide-brain) {
+    margin-top: 2px;
+    color: var(--muted);
+  }
+  .reasoning .message {
+    font-size: calc(var(--chat-size) - 1px);
+    line-height: 1.55;
+  }
   .progress {
     border-left: 2px solid var(--edge);
     margin: 0 8px 10px 15px;
@@ -198,11 +218,8 @@
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     user-select: text;
-    font: 400 calc(var(--chat-size) - 1px)/1.55 var(--chat);
-  }
-  .progress {
+    font: 400 12px/1.55 var(--chat);
     color: var(--muted);
-    font-size: 12px;
   }
   .fold-head {
     color: inherit;
@@ -300,6 +317,10 @@
   }
   .md :global(h3) {
     font-size: 1.05em;
+  }
+  .reasoning .md :global(:is(h1, h2, h3, h4, h5, h6)) {
+    font: 600 1em/1.5 var(--chat);
+    margin: 0.8em 0 0.35em;
   }
   .md :global(blockquote) {
     margin: 12px 0;

@@ -44,11 +44,10 @@ export type ToolEvent = {
   isError?: boolean;
 };
 export type Row = {
-  kind: 'user' | 'assistant' | 'thinking' | 'tool' | 'error' | 'note' | 'usage';
-  usage?: Usage;
+  kind: 'user' | 'assistant' | 'thinking' | 'tool' | 'error' | 'note';
   text: string;
+  skill?: string;
   images?: string[];
-  historical?: boolean;
   tool?: {
     id: string;
     name: string;
@@ -66,16 +65,28 @@ function content(m?: Message): string {
     : m.content.map((b) => (b.type === 'image' ? '[Изображение]' : (b.text ?? ''))).join('\n');
 }
 
+// Pi expands /skill:name before emitting or storing the user message. Only fold a complete envelope.
+const skillBlock =
+  /^<skill name="([^"\r\n]+)" location="[^"\r\n]+">\r?\n.*?\r?\n<\/skill>(?:\r?\n\r?\n(.*))?$/s;
+export function splitSkill(text: string) {
+  const match = skillBlock.exec(text);
+  return match ? { skill: match[1], text: match[2] ?? '' } : { text };
+}
+
+export function promptText({ skill, text }: Pick<Row, 'skill' | 'text'>) {
+  return skill ? `/skill:${skill}${text ? ` ${text}` : ''}` : text;
+}
+
 // Final messages and history use the same path. Intermediate delta state never enters the transcript.
 export class Transcript {
   rows: Row[] = [];
   private index = new Map<string, number>();
   private partial: Row[] = [];
-  private usage?: Usage;
+  usage?: Usage & { live: boolean };
 
   delta(event: Delta, usage?: Usage) {
     // Pi sends cumulative snapshots, not increments. Some APIs only report at message_end.
-    if (usage?.totalTokens) this.usage = usage;
+    if (usage?.totalTokens) this.usage = { ...usage, live: true };
     const i = event.contentIndex;
     if (event.type === 'thinking_start') {
       this.partial[i] = { kind: 'thinking', text: '' };
@@ -89,27 +100,25 @@ export class Transcript {
     }
   }
   streaming() {
-    const rows = this.partial.filter((row) => row?.text);
-    if (this.usage) rows.push({ kind: 'usage', text: '', usage: this.usage });
-    return rows;
+    return this.partial.filter((row) => row?.text);
   }
 
   message(m: Message, historical = false) {
     if (m.role === 'assistant') {
       this.partial = [];
-      this.usage = undefined;
+      const usage = m.usage?.totalTokens ? m.usage : this.usage?.live ? this.usage : undefined;
+      this.usage = usage && { ...usage, live: false };
       const blocks = Array.isArray(m.content) ? m.content : [{ type: 'text', text: content(m) }];
       for (const b of blocks) {
         if (b.type === 'text' && b.text) this.rows.push({ kind: 'assistant', text: b.text });
         if (b.type === 'thinking' && !b.redacted && b.thinking)
-          this.rows.push({ kind: 'thinking', text: b.thinking, historical });
+          this.rows.push({ kind: 'thinking', text: b.thinking });
         if (b.type === 'toolCall' && b.id)
           this.tool(
             { type: 'tool_execution_start', toolName: b.name ?? 'tool', toolCallId: b.id, args: b.arguments },
             historical,
           );
       }
-      if (m.usage?.totalTokens) this.rows.push({ kind: 'usage', text: '', usage: m.usage });
       if (m.stopReason === 'error')
         this.rows.push({ kind: 'error', text: m.errorMessage || 'Ошибка провайдера' });
       if (m.stopReason === 'aborted') this.rows.push({ kind: 'note', text: 'Ответ остановлен' });
@@ -127,7 +136,8 @@ export class Transcript {
             })
             .join('\n')
         : content(m);
-      this.rows.push({ kind: 'user', text, ...(images.length ? { images } : {}) });
+      this.usage = undefined;
+      this.rows.push({ kind: 'user', ...splitSkill(text), ...(images.length ? { images } : {}) });
     } else if (m.role === 'toolResult' && m.toolCallId) {
       this.tool({
         type: 'tool_execution_end',

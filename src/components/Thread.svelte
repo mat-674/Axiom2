@@ -5,6 +5,7 @@
   import Message from './Message.svelte';
   let scroll: HTMLDivElement;
   let follow = $state(true);
+  let height = $state(0);
   let limit = $state(80);
   function bottom() {
     if (scroll) {
@@ -21,31 +22,40 @@
   }
   $effect(() => {
     const length = ws.rows.length + ws.streaming.reduce((n, r) => n + r.text.length, 0);
-    if (follow && length) void tick().then(bottom);
+    if (follow && length && height) void tick().then(bottom);
   });
 </script>
 
-<div
-  class="history"
-  bind:this={scroll}
-  onscroll={() => (follow = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 48)}
->
-  <div class="measure">
-    {#if ws.rows.length > limit}<button class="secondary previous" onclick={older}>
-        Ранее · ещё {Math.min(80, ws.rows.length - limit)}
-      </button>{/if}
-    {#each ws.rows.slice(-limit) as row (row)}<Message {row} />{/each}
-    {#each ws.streaming as row}<Message {row} live />{/each}
-    {#if (ws.running || ws.sending) && !ws.streaming.length}<div class="working">
-        <LoaderCircle class="spin" size={14} />{ws.phase || 'Отправка'}
-      </div>{/if}
+<div class="thread">
+  <div
+    class="history"
+    bind:this={scroll}
+    bind:clientHeight={height}
+    onscroll={() => (follow = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 48)}
+  >
+    <div class="measure">
+      {#if ws.rows.length > limit}<button class="secondary previous" onclick={older}>
+          Ранее · ещё {Math.min(80, ws.rows.length - limit)}
+        </button>{/if}
+      {#each ws.rows.slice(-limit) as row (row)}<Message {row} />{/each}
+      {#each ws.streaming as row}<Message {row} live />{/each}
+      {#if (ws.running || ws.sending) && !ws.streaming.length}<div class="working">
+          <LoaderCircle class="spin" size={14} />{ws.phase || 'Отправка'}
+        </div>{/if}
+    </div>
   </div>
+  {#if !follow}<button class="down secondary" aria-label="К последнему сообщению" onclick={bottom}>
+      <ArrowDown size={16} />
+    </button>{/if}
 </div>
-{#if !follow}<button class="down secondary" aria-label="К последнему сообщению" onclick={bottom}>
-    <ArrowDown size={16} />
-  </button>{/if}
 
 <style>
+  .thread {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    display: flex;
+  }
   .history {
     flex: 1;
     overflow: auto;
@@ -70,7 +80,7 @@
   }
   .down {
     position: absolute;
-    bottom: 204px;
+    bottom: 12px;
     left: 50%;
     border: 1px solid var(--edge);
     border-radius: 50%;
