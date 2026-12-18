@@ -33,7 +33,23 @@ test('release signer binds repository, version, Windows installer size and diges
     const url = `https://github.com/test/app/releases/download/v1.2.3/${name}`;
     const digest = createHash('sha256').update(data).digest('hex');
     const payload = Buffer.from(`${url}\n${data.length}\n${digest}\n`);
-    assert.ok(verify(null, payload, publicKey, readFileSync(join(dir, name + '.sig'))));
+    const signature = readFileSync(join(dir, name + '.sig'));
+    assert.ok(verify(null, payload, publicKey, signature));
+    const metadata = JSON.parse(readFileSync(join(dir, 'Axiom2-update.json'), 'utf8'));
+    assert.deepEqual(metadata, {
+      tag_name: 'v1.2.3',
+      draft: false,
+      prerelease: false,
+      assets: [
+        { name, size: data.length, browser_download_url: url, state: 'uploaded', digest: `sha256:${digest}` },
+        {
+          name: `${name}.sig`,
+          size: signature.length,
+          browser_download_url: `${url}.sig`,
+          state: 'uploaded',
+        },
+      ],
+    });
     env.GITHUB_REF_NAME = 'v1.2.4';
     assert.throws(sign, /stable vX.Y.Z/);
     env.GITHUB_REF_NAME = 'v1.2.3';

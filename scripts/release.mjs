@@ -31,13 +31,32 @@ if (action === 'keygen') {
     if (privateKey.asymmetricKeyType !== 'ed25519' || publicValue(createPublicKey(privateKey)) !== key)
       throw Error('Signing key does not match the public key');
     const name = `Axiom2_${version}_x64-setup.exe`;
-    const path = join('src-tauri/target/release/bundle/nsis', name);
+    const directory = 'src-tauri/target/release/bundle/nsis';
+    const path = join(directory, name);
     const bytes = readFileSync(path);
     if (!bytes.length || bytes.length > 200 * 1024 * 1024) throw Error('Unexpected installer size');
     const digest = createHash('sha256').update(bytes).digest('hex');
     const url = `https://github.com/${repo}/releases/download/${tag}/${name}`;
     const payload = Buffer.from(`${url}\n${bytes.length}\n${digest}\n`);
-    writeFileSync(`${path}.sig`, sign(null, payload, privateKey));
+    const signature = sign(null, payload, privateKey);
+    writeFileSync(`${path}.sig`, signature);
+    // Same fields as releases/latest, served by GitHub's download CDN without a REST API quota.
+    const asset = (name, size, browser_download_url) => ({
+      name,
+      size,
+      browser_download_url,
+      state: 'uploaded',
+    });
+    const metadata = {
+      tag_name: tag,
+      draft: false,
+      prerelease: false,
+      assets: [
+        { ...asset(name, bytes.length, url), digest: `sha256:${digest}` },
+        asset(`${name}.sig`, signature.length, `${url}.sig`),
+      ],
+    };
+    writeFileSync(join(directory, 'Axiom2-update.json'), JSON.stringify(metadata));
     console.log(`${name} SHA-256: ${digest}`);
   } else if (action !== 'check') throw Error('Expected keygen, check or sign');
 }

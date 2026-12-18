@@ -56,6 +56,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          exe="src-tauri/target/release/bundle/nsis/Axiom2_${GITHUB_REF_NAME#v}_x64-setup.exe"
           version="${GITHUB_REF_NAME#v}"
-          gh release create "$GITHUB_REF_NAME" "$exe" "$exe.sig" --verify-tag --generate-notes --title "Axiom2 ${version%.0}" --repo "$GITHUB_REPOSITORY"
+          cd src-tauri/target/release/bundle/nsis
+          exe="Axiom2_${version}_x64-setup.exe"
+          gh release create "$GITHUB_REF_NAME" "$exe" "$exe.sig" Axiom2-update.json \
+            --verify-tag --generate-notes --title "Axiom2 ${version%.0}" --repo "$GITHUB_REPOSITORY"

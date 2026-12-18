@@ -115,16 +115,31 @@ impl Release {
     }
 }
 
+// The public API quota is shared by IP. Release downloads don't consume it.
+// Only retry a failed request, never malformed metadata or a failed signature.
+async fn metadata(client: &Client, api: &str, fallback: &str) -> Result<Value> {
+    let mut body = Vec::new();
+    if download(client, api, 2 * MIB, &mut body, None)
+        .await
+        .is_err()
+    {
+        body.clear();
+        download(client, fallback, 64 * 1024, &mut body, None)
+            .await
+            .map_err(|_| "Не удалось получить сведения об обновлении с GitHub. Повторите позже.")?;
+    }
+    serde_json::from_slice(&body).map_err(|_| INVALID.into())
+}
+
 async fn latest(client: &Client) -> Result<Option<Release>> {
     let src = source().ok_or("Канал обновлений не настроен в этой сборке.")?;
     let api = format!("https://api.github.com/repos/{}/releases/latest", src.repo);
-    let mut body = Vec::new();
-    download(client, &api, 2 * MIB, &mut body, None).await?;
-    let Some(asset) = release(
-        src.repo,
-        &serde_json::from_slice(&body).map_err(|_| INVALID)?,
-    )?
-    else {
+    let fallback = format!(
+        "https://github.com/{}/releases/latest/download/Axiom2-update.json",
+        src.repo
+    );
+    let data = metadata(client, &api, &fallback).await?;
+    let Some(asset) = release(src.repo, &data)? else {
         return Ok(None);
     };
     let mut signature = Vec::new();
@@ -206,6 +221,49 @@ mod tests {
         signature::{Ed25519KeyPair, KeyPair},
     };
     use serde_json::json;
+
+    #[tokio::test]
+    async fn uses_release_download_when_github_api_is_rate_limited() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for (path, status, body) in [
+                ("/api", "403 Forbidden", "rate limit"),
+                ("/download", "200 OK", r#"{"tag_name":"v9.10.0"}"#),
+                ("/api", "429 Too Many Requests", ""),
+                ("/download", "200 OK", r#"{"tag_name":"v9.10.0"}"#),
+                ("/api", "200 OK", "broken JSON"),
+                ("/api", "200 OK", r#"{"body":"notes"}"#),
+            ] {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut lines = BufReader::new(&socket).lines();
+                assert_eq!(
+                    lines.next().unwrap().unwrap(),
+                    format!("GET {path} HTTP/1.1")
+                );
+                while !lines.next().unwrap().unwrap().is_empty() {}
+                write!(
+                    socket,
+                    "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        let client = Client::builder().no_proxy().build().unwrap();
+        let api = format!("{base}/api");
+        let fallback = format!("{base}/download");
+        let check = || metadata(&client, &api, &fallback);
+        for _ in 0..2 {
+            assert_eq!(check().await.unwrap()["tag_name"], "v9.10.0");
+        }
+        assert_eq!(check().await.unwrap_err(), INVALID);
+        assert_eq!(check().await.unwrap()["body"], "notes");
+        server.join().unwrap();
+    }
 
     #[test]
     fn only_new_stable_paired_assets_from_bound_repo() {
