@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "description": "Windows desktop client for Pi coding agent",
   "repository": "github:mat-674/Axiom2",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@11.28.5",

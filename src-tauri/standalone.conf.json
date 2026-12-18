@@ -2,6 +2,7 @@
   "bundle": {
     "resources": {
       "runtime/pi/": "pi/",
+      "../LICENSE": "LICENSE.txt",
       "PI-LICENSE.txt": "pi/LICENSE.txt",
       "../dist/frontend-licenses.md": "frontend-licenses.md"
     },
