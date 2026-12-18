@@ -1,0 +1,61 @@
+name: Axiom2 Windows release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      AXIOM2_UPDATE_REPO: ${{ github.repository }}
+      AXIOM2_UPDATE_PUBLIC_KEY: ${{ vars.AXIOM2_UPDATE_PUBLIC_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+      - run: node scripts/release.mjs check
+      - run: npm install --global pnpm@11.28.5
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check
+      - run: pnpm test
+      - run: pnpm build:web
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+      - run: pnpm installer
+      - uses: actions/upload-artifact@v4
+        with:
+          name: setup
+          path: src-tauri/target/release/bundle/nsis/Axiom2_*_x64-setup.exe
+          if-no-files-found: error
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+    env:
+      AXIOM2_UPDATE_REPO: ${{ github.repository }}
+      AXIOM2_UPDATE_PUBLIC_KEY: ${{ vars.AXIOM2_UPDATE_PUBLIC_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: setup
+          path: src-tauri/target/release/bundle/nsis
+      - name: Sign installer
+        env:
+          AXIOM2_UPDATE_PRIVATE_KEY: ${{ secrets.AXIOM2_UPDATE_PRIVATE_KEY }}
+        run: node scripts/release.mjs sign
+      - name: Publish stable release with installer and signature
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          exe="src-tauri/target/release/bundle/nsis/Axiom2_${GITHUB_REF_NAME#v}_x64-setup.exe"
+          version="${GITHUB_REF_NAME#v}"
+          gh release create "$GITHUB_REF_NAME" "$exe" "$exe.sig" --verify-tag --generate-notes --title "Axiom2 ${version%.0}" --repo "$GITHUB_REPOSITORY"

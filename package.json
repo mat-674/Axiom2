@@ -1,0 +1,48 @@
+{
+  "name": "axiom2",
+  "version": "0.1.0",
+  "description": "Windows desktop client for Pi coding agent",
+  "repository": "github:mat-674/Axiom2",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.28.5",
+  "scripts": {
+    "dev": "tauri dev",
+    "dev:web": "vite",
+    "build:web": "vite build",
+    "check": "svelte-check --tsconfig ./tsconfig.json",
+    "test": "node --test tests/*.test.mts",
+    "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml",
+    "test:desktop": "node tests/desktop.mjs",
+    "test:terminal": "node tests/desktop.mjs --terminal",
+    "test:runtime": "node tests/runtime.mjs",
+    "test:installer": "node tests/installer.mjs",
+    "build": "tauri build --no-bundle",
+    "runtime:fetch": "node scripts/runtime.mjs",
+    "installer": "pnpm runtime:fetch && tauri build --config src-tauri/standalone.conf.json --bundles nsis && node scripts/verify-installer.mjs"
+  },
+  "dependencies": {
+    "@fontsource-variable/ibm-plex-sans": "^5.3.1",
+    "@fontsource-variable/inter": "^5.3.2",
+    "@fontsource-variable/unbounded": "^5.3.1",
+    "@fontsource/ibm-plex-mono": "^5.3.2",
+    "@lucide/svelte": "^1.94.0",
+    "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-dialog": "^2.9.0",
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0",
+    "markdown-it": "^14.1.0",
+    "svelte": "^5.61.1"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^7.3.3",
+    "@tauri-apps/cli": "^2.13.1",
+    "@types/markdown-it": "^14.1.2",
+    "playwright-core": "1.65.0",
+    "prettier": "^3.10.3",
+    "prettier-plugin-svelte": "^4.2.0",
+    "svelte-check": "^4.8.1",
+    "typescript": "~5.9.3",
+    "vite": "^8.4.4"
+  }
+}

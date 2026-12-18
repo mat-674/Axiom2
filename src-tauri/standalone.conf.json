@@ -1,0 +1,19 @@
+{
+  "bundle": {
+    "resources": {
+      "runtime/pi/": "pi/",
+      "PI-LICENSE.txt": "pi/LICENSE.txt",
+      "../dist/frontend-licenses.md": "frontend-licenses.md"
+    },
+    "windows": {
+      "allowDowngrades": false,
+      "nsis": {
+        "template": "installer/setup.nsi",
+        "installMode": "both",
+        "languages": ["Russian"],
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico"
+      }
+    }
+  }
+}

@@ -1,0 +1,244 @@
+//! Stable Windows releases. The webview never supplies a repository, URL, key or executable path.
+use crate::runtime::{client, download, MIB};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use reqwest::Client;
+use ring::signature::{UnparsedPublicKey, ED25519};
+use semver::Version;
+use serde::Serialize;
+use serde_json::Value;
+use std::{fs, process::Command};
+use tauri::{ipc::Channel, AppHandle};
+
+const CURRENT: &str = env!("CARGO_PKG_VERSION");
+const INVALID: &str = "Не удалось проверить стабильный выпуск Axiom2 для Windows x64.";
+const SIGNATURE: &str = "Подпись обновления Axiom2 недействительна. Установка отменена.";
+type Result<T> = std::result::Result<T, String>;
+
+struct Source {
+    repo: &'static str,
+    key: [u8; 32],
+}
+
+fn source() -> Option<Source> {
+    if !cfg!(all(windows, target_arch = "x86_64")) {
+        return None;
+    }
+    let repo = option_env!("AXIOM2_UPDATE_REPO")?;
+    let (owner, name) = repo.split_once('/')?;
+    if [owner, name].iter().any(|s| {
+        s.is_empty()
+            || matches!(*s, "." | "..")
+            || !s
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+    }) {
+        return None;
+    }
+    let key = STANDARD
+        .decode(option_env!("AXIOM2_UPDATE_PUBLIC_KEY")?.trim())
+        .ok()?
+        .try_into()
+        .ok()?;
+    Some(Source { repo, key })
+}
+
+#[derive(Serialize)]
+pub struct Release {
+    version: String,
+    size: u64,
+    notes: String,
+    digest: String,
+    #[serde(skip)]
+    url: String,
+}
+
+fn release(repo: &str, data: &Value) -> Result<Option<Release>> {
+    let tag = data["tag_name"].as_str().ok_or(INVALID)?;
+    let version = Version::parse(tag.strip_prefix('v').ok_or(INVALID)?).map_err(|_| INVALID)?;
+    if data["prerelease"] != false
+        || data["draft"] != false
+        || !version.pre.is_empty()
+        || !version.build.is_empty()
+    {
+        return Err(INVALID.into());
+    }
+    if !version
+        .cmp_precedence(&Version::parse(CURRENT).unwrap())
+        .is_gt()
+    {
+        return Ok(None);
+    }
+    let name = format!("Axiom2_{version}_x64-setup.exe");
+    let url = format!("https://github.com/{repo}/releases/download/{tag}/{name}");
+    let assets = data["assets"].as_array().ok_or(INVALID)?;
+    let find = |name: &str, url: &str| {
+        assets.iter().find(|a| {
+            a["state"] == "uploaded" && a["name"] == name && a["browser_download_url"] == url
+        })
+    };
+    let asset = find(&name, &url).ok_or(INVALID)?;
+    let sig = find(&format!("{name}.sig"), &format!("{url}.sig")).ok_or(SIGNATURE)?;
+    let size = asset["size"].as_u64().ok_or(INVALID)?;
+    let digest = asset["digest"]
+        .as_str()
+        .and_then(|s| s.strip_prefix("sha256:"))
+        .ok_or(INVALID)?;
+    if size == 0
+        || size > 200 * MIB
+        || !matches!(sig["size"].as_u64(), Some(1..=256))
+        || digest.len() != 64
+        || !digest.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err(INVALID.into());
+    }
+    Ok(Some(Release {
+        version: version.to_string(),
+        size,
+        url,
+        digest: digest.to_ascii_lowercase(),
+        notes: data["body"]
+            .as_str()
+            .unwrap_or_default()
+            .chars()
+            .take(4000)
+            .collect(),
+    }))
+}
+
+impl Release {
+    fn verify(&self, key: &[u8; 32], signature: &[u8]) -> Result<()> {
+        // Same payload as scripts/release.mjs. Bind the digest to its exact repository and tag.
+        let payload = format!("{}\n{}\n{}\n", self.url, self.size, self.digest);
+        UnparsedPublicKey::new(&ED25519, key)
+            .verify(payload.as_bytes(), signature)
+            .map_err(|_| SIGNATURE.into())
+    }
+}
+
+async fn latest(client: &Client) -> Result<Option<Release>> {
+    let src = source().ok_or("Канал обновлений не настроен в этой сборке.")?;
+    let api = format!("https://api.github.com/repos/{}/releases/latest", src.repo);
+    let mut body = Vec::new();
+    download(client, &api, 2 * MIB, &mut body, None).await?;
+    let Some(asset) = release(
+        src.repo,
+        &serde_json::from_slice(&body).map_err(|_| INVALID)?,
+    )?
+    else {
+        return Ok(None);
+    };
+    let mut signature = Vec::new();
+    download(
+        client,
+        &format!("{}.sig", asset.url),
+        256,
+        &mut signature,
+        None,
+    )
+    .await?;
+    asset.verify(&src.key, &signature)?;
+    Ok(Some(asset))
+}
+
+#[tauri::command]
+pub fn app_update_source() -> Option<&'static str> {
+    source().map(|s| s.repo)
+}
+
+#[tauri::command]
+pub async fn check_app_update() -> Result<Option<Release>> {
+    latest(&client()?).await
+}
+
+#[tauri::command]
+pub async fn install_app_update(
+    app: AppHandle,
+    version: String,
+    digest: String,
+    progress: Channel<u8>,
+) -> Result<()> {
+    static INSTALLING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _guard = INSTALLING
+        .try_lock()
+        .map_err(|_| "Обновление уже выполняется.")?;
+    let client = client()?;
+    let asset = latest(&client)
+        .await?
+        .filter(|a| a.version == version && a.digest == digest)
+        .ok_or("Выпуск изменился. Проверьте обновления заново.")?;
+    // Use a fresh directory, not the project working directory. NSIS needs its own
+    // package after this process exits, including when the wizard requests UAC.
+    let stage = tempfile::Builder::new()
+        .prefix("Axiom2-update-")
+        .tempdir()
+        .map_err(|e| e.to_string())?;
+    let path = stage
+        .path()
+        .join(format!("Axiom2_{}_x64-setup.exe", asset.version));
+    let file = fs::File::create_new(&path).map_err(|e| e.to_string())?;
+    download(&client, &asset.url, asset.size, file, Some(&progress)).await?;
+    let mut options = fs::File::options();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Deny writes and deletion between hashing the staged file and process creation.
+        options.share_mode(windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ);
+    }
+    let mut staged = options.open(&path).map_err(|e| e.to_string())?;
+    if crate::runtime::file_digest(&mut staged)? != asset.digest {
+        return Err(SIGNATURE.into());
+    }
+    Command::new(&path)
+        .current_dir(stage.path())
+        .spawn()
+        .map_err(|e| format!("Не удалось запустить мастер: {e}"))?;
+    let _ = stage.keep();
+    app.exit(0);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ring::{
+        rand::SystemRandom,
+        signature::{Ed25519KeyPair, KeyPair},
+    };
+    use serde_json::json;
+
+    #[test]
+    fn only_new_stable_paired_assets_from_bound_repo() {
+        let name = "Axiom2_9.10.0_x64-setup.exe";
+        let url = format!("https://github.com/test/app/releases/download/v9.10.0/{name}");
+        let mut data = json!({"tag_name":"v9.10.0","draft":false,"prerelease":false,"assets":[
+            {"name":name,"state":"uploaded","size":13,"digest":format!("sha256:{}", "a".repeat(64)),"browser_download_url":url},
+            {"name":format!("{name}.sig"),"state":"uploaded","size":64,"browser_download_url":format!("{url}.sig")}
+        ]});
+        let mut asset = release("test/app", &data).unwrap().unwrap();
+        let pair = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
+        let pair = Ed25519KeyPair::from_pkcs8(pair.as_ref()).unwrap();
+        let sig = pair.sign(format!("{url}\n13\n{}\n", "a".repeat(64)).as_bytes());
+        let key = pair.public_key().as_ref().try_into().unwrap();
+        assert!(asset.verify(key, sig.as_ref()).is_ok());
+        asset.digest = "b".repeat(64);
+        assert!(asset.verify(key, sig.as_ref()).is_err());
+        assert!(release("other/app", &data).is_err());
+        for (field, invalid) in [
+            ("prerelease", json!(true)),
+            ("draft", json!(true)),
+            ("tag_name", json!("v9.10.0-rc.1")),
+            ("tag_name", json!("v9.10.0+build")),
+        ] {
+            let mut bad = data.clone();
+            bad[field] = invalid;
+            assert!(release("test/app", &bad).is_err());
+        }
+        data["assets"].as_array_mut().unwrap().pop();
+        assert!(release("test/app", &data).is_err());
+        for version in ["0.0.1", CURRENT] {
+            data["tag_name"] = json!(format!("v{version}"));
+            assert!(release("test/app", &data).unwrap().is_none());
+        }
+    }
+}
