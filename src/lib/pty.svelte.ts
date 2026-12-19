@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { Terminal, type ITheme } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
+import { TerminalInput } from './terminal-input.ts';
 import { errorText } from './types.ts';
 import { ws } from './workspace.svelte.ts';
 
@@ -70,8 +71,7 @@ export class PtyTab {
   private host?: HTMLElement;
   private id?: string;
   private disposed = false;
-  private pending = '';
-  private writing = false;
+  private input = new TerminalInput();
   private frame = 0;
   private observer = new ResizeObserver(() => this.resize());
 
@@ -98,13 +98,18 @@ export class PtyTab {
       return true;
     });
     term.onSelectionChange(() => (this.selected = term.hasSelection()));
-    term.onData((data) => {
-      if (this.pending.length + data.length > 2 * 1024 * 1024) {
-        ws.notify('Слишком большой блок для вставки в терминал');
-        return;
+    if (this.shell === 'bash' && term.options.windowsPty?.backend === 'conpty') {
+      // Only a ConPTY host advertising Win32 input understands key records.
+      for (const final of ['h', 'l']) {
+        term.parser.registerCsiHandler({ prefix: '?', final }, (params) => {
+          if (params.includes(9001)) this.input.gitBashWin32 = final === 'h';
+          return false; // Let xterm handle other modes, including bracketed paste.
+        });
       }
-      this.pending += data;
-      void this.flush();
+    }
+    term.onData((data) => {
+      if (!this.input.push(data)) ws.notify('Слишком большой блок для вставки в терминал');
+      else void this.flush();
     });
     term.onResize(() => this.sendSize());
     this.observer.observe(el);
@@ -150,26 +155,21 @@ export class PtyTab {
     }
   }
   private async flush() {
-    if (this.writing || !this.id) return;
-    this.writing = true;
+    const id = this.id;
+    if (!id) return;
     try {
-      while (this.pending && this.id) {
-        let end = Math.min(this.pending.length, 16384);
-        if (end < this.pending.length && /[\uD800-\uDBFF]/.test(this.pending[end - 1])) end--;
-        const data = this.pending.slice(0, end);
-        this.pending = this.pending.slice(end);
-        await invoke('terminal_write', { id: this.id, data });
-      }
+      await this.input.flush({
+        write: (data) => invoke('terminal_write', { id, data }),
+        resize: (cols, rows) => invoke<void>('terminal_resize', { id, cols, rows }).catch(() => {}),
+      });
     } catch (e) {
       if (!this.disposed && this.id) this.error = errorText(e);
-    } finally {
-      this.writing = false;
     }
   }
   private sendSize() {
     if (!this.id) return;
-    const { cols, rows } = this.terminal;
-    void invoke('terminal_resize', { id: this.id, cols, rows }).catch(() => {});
+    this.input.resize(this.terminal.cols, this.terminal.rows);
+    void this.flush();
   }
   resize() {
     cancelAnimationFrame(this.frame);
@@ -200,7 +200,7 @@ export class PtyTab {
   private closeProcess() {
     if (this.id) void invoke('terminal_close', { id: this.id }).catch(() => {});
     this.id = undefined;
-    this.pending = '';
+    this.input.close();
   }
   dispose() {
     this.disposed = true;
