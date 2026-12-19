@@ -303,6 +303,7 @@
 
 <style>
   .editor {
+    animation: lift var(--dur-short) var(--ease-out);
     display: flex;
     flex-direction: column;
     min-height: 0;
@@ -381,7 +382,7 @@
     font-weight: 400;
   }
   .lookup {
-    border: 1px solid var(--edge);
+    border: 1px solid var(--field-edge);
     border-radius: 9px;
     padding: 0 6px 0 11px;
     background: var(--input);
@@ -389,7 +390,8 @@
     gap: 4px;
   }
   .lookup:focus-within {
-    border-color: var(--accent);
+    outline: 2px solid var(--color-focus);
+    outline-offset: -1px;
   }
   .lookup input {
     background: none;
@@ -397,7 +399,7 @@
     box-shadow: none;
     padding: 0 5px;
     flex: 1;
-    outline: none;
+    outline-color: transparent;
   }
   .lookup button {
     white-space: nowrap;

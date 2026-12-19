@@ -15,6 +15,7 @@
   } from '@lucide/svelte';
   import { ws } from '../lib/workspace.svelte.ts';
   import { fonts } from '../lib/typography.svelte.ts';
+  import { drawer, selection } from '../lib/motion.ts';
   import { panel, toggleTerminal, resetTerminal } from '../lib/terminal.svelte.ts';
   import { PtyTab, shellName } from '../lib/pty.svelte.ts';
   import { basename, errorText } from '../lib/types.ts';
@@ -30,6 +31,21 @@
   let lastConfig = '';
   let lastProject = '';
   let unmounted = false;
+  let terminal = $state<HTMLElement>();
+  let retained = $state(false);
+  let tall = $state(false);
+  $effect.pre(() => {
+    if (!terminal) return;
+    const open = panel.visible,
+      full = panel.maximized;
+    drawer(terminal, open, full, () => {
+      if (!panel.visible) retained = false;
+    });
+    if (open) {
+      retained = true;
+      tall = full;
+    }
+  });
   const mono = $derived(fonts.find((f) => f.id === 'mono')!);
   const blocked = $derived(tabs.length >= 8 || ws.connecting || ws.changing || !shells.length);
   const otherProject = $derived(active && active.project !== ws.cwd);
@@ -147,7 +163,11 @@
     if (panel.visible && tab) {
       void tick().then(() => {
         if (panel.visible && active === tab && !document.querySelector('dialog[open]')) tab.focus();
-        document.querySelector('.term-tab.current')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        document.querySelector('.term-tab.current')?.scrollIntoView({
+          block: 'nearest',
+          inline: 'nearest',
+          container: 'nearest',
+        } as ScrollIntoViewOptions);
       });
     }
   });
@@ -161,8 +181,10 @@
 <section
   class="terminal"
   aria-label="Терминал окружения"
-  class:hidden={!panel.visible}
-  class:full={panel.maximized}
+  bind:this={terminal}
+  inert={!panel.visible}
+  class:hidden={!retained}
+  class:full={tall}
   style:--pane-height={`${height}px`}
 >
   {#if !panel.maximized}
@@ -197,6 +219,7 @@
   <div class="toolbar">
     <div
       class="tab-list"
+      use:selection={active}
       role="group"
       aria-label="Вкладки терминала"
       onwheel={(e) => {
@@ -351,6 +374,13 @@
     border-top: 1px solid var(--edge);
     background: var(--input);
   }
+  .terminal[inert] {
+    position: absolute;
+    inset: auto 0 0;
+  }
+  .terminal.full[inert] {
+    top: 56px;
+  }
   .full {
     height: auto;
     flex: 1;
@@ -397,7 +427,7 @@
     padding: 0 5px 0 9px;
     white-space: nowrap;
     flex-shrink: 0;
-    border-radius: 7px;
+    border-radius: var(--radius-control);
     gap: 6px;
     color: var(--sub);
     height: 27px;
@@ -410,7 +440,6 @@
   }
   .current {
     color: var(--accent);
-    background: var(--tint);
   }
   .tab-label {
     font-size: 12px;
@@ -440,7 +469,7 @@
     padding: 0;
   }
   .choose:focus-within {
-    outline: 1px solid var(--accent);
+    outline: 2px solid var(--color-focus);
   }
   .context {
     gap: 11px;

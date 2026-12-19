@@ -54,6 +54,7 @@ class Workspace {
   runtimes = $state<Runtimes>({ system: false, bundled: false });
   ready = $state(false);
   connecting = $state(false);
+  switching = $state(false);
   running = $state(false);
   sending = $state(false);
   changing = $state(false);
@@ -348,6 +349,9 @@ class Workspace {
   }
   async switchChat(file?: string) {
     if (!this.rpc || !this.ready || this.busy || (file && file === this.file)) return;
+    // Keep the existing editor and inert history mounted while the same Pi
+    // process loads another session. A project/profile change still tears down.
+    this.switching = true;
     this.connecting = true;
     this.error = '';
     const rpc = this.rpc;
@@ -364,14 +368,17 @@ class Workspace {
       this.queued = [];
       this.draft = '';
       this.attachments = [];
-      this.rows = [];
-      this.streaming = [];
       await this.snapshot(rpc);
       this.restoreDraft();
       this.ready = true;
     } catch (e) {
+      if (!this.ready) {
+        this.rows = [];
+        this.streaming = [];
+      }
       this.error = errorText(e);
     } finally {
+      this.switching = false;
       this.connecting = false;
     }
   }

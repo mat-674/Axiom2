@@ -14,6 +14,7 @@
     X,
   } from '@lucide/svelte';
   import { onMount } from 'svelte';
+  import { sendFrom, selection } from '../lib/motion.ts';
   import ModelPicker from './ModelPicker.svelte';
   import { ws } from '../lib/workspace.svelte.ts';
   import { imageUrl } from '../lib/attachments.ts';
@@ -42,12 +43,26 @@
   onMount(() => {
     input.focus();
   });
+  // Pi can consume a command, queue it, or send a user row in a later RPC
+  // event. Only an appended row in the same live session gets the gesture.
+  let pending = $state.raw<{ offset: number; deliver: () => Promise<void> }>();
+  $effect(() => {
+    if (!pending) return;
+    if (!ws.ready || ws.connecting || ws.draft || ws.error || ws.dialogs.length || ws.queued.length) {
+      pending = undefined;
+    } else if (ws.rows.slice(pending.offset).some((row) => row.kind === 'user')) {
+      void pending.deliver();
+      pending = undefined;
+    }
+  });
   function complete(name: string) {
     ws.draft = `/${name} `;
     input.focus();
   }
   function send() {
     if (canSend) {
+      const deliver = !ws.running && sendFrom(input);
+      pending = deliver ? { offset: ws.rows.length, deliver } : undefined;
       void ws.submit(mode);
       input.focus();
     }
@@ -85,10 +100,10 @@
 <div class="compose">
   {#each Object.values(ws.widgets).filter(Boolean) as widget}<div class="widget">{widget}</div>{/each}
   {#if ws.queued.length}<div class="widget ellipsis">
-      В очереди: {ws.queued.length} · {ws.queued.join(' · ')}
+      В очереди: {ws.queued.length} · {ws.queued.join('; ')}
     </div>{/if}
   {#if slash.length}
-    <div class="slash-menu">
+    <div class="slash-menu" use:selection={selected}>
       {#each slash as command, i}
         <button
           class:highlight={i === selected}
@@ -204,19 +219,19 @@
           else providers();
         }}
       >
-        <Box size={15} /><span class="ellipsis">
-          {ws.routable
-            ? ws.model?.name || ws.model?.id
-            : ws.models.length
-              ? 'Выбрать модель'
-              : 'Подключить модель'}
-        </span><ChevronDown size={13} />
+        <Box size={15} />{#key `${ws.model?.provider}/${ws.model?.id}`}<span class="ellipsis">
+            {ws.routable
+              ? ws.model?.name || ws.model?.id
+              : ws.models.length
+                ? 'Выбрать модель'
+                : 'Подключить модель'}
+          </span>{/key}<ChevronDown size={13} />
       </button>
       {#if ws.routable && ws.model?.reasoning && ws.levels.length}
         <label class="level" title={`Pi: ${ws.level} · API: ${levelName(ws.model, ws.level)}`}>
-          <Brain size={15} /><span class="ellipsis">{levelName(ws.model, ws.level)}</span><ChevronDown
-            size={13}
-          /><select
+          <Brain size={15} />{#key ws.level}<span class="ellipsis">
+              {levelName(ws.model, ws.level)}
+            </span>{/key}<ChevronDown size={13} /><select
             aria-label="Уровень reasoning"
             disabled={ws.busy}
             value={ws.level}
@@ -263,40 +278,43 @@
     text-align: left;
   }
   .composer {
-    border-radius: 20px;
-    border: 1px solid var(--edge);
-    background: var(--raised);
-    box-shadow:
-      0 6px 24px #0000000c,
-      inset 0 1px #ffffff04;
-    transition:
-      border-color 0.15s,
-      box-shadow 0.15s;
+    position: relative;
+    border-radius: var(--radius-dialog);
+    border: 1px solid var(--field-edge);
+    background: var(--writing);
+    box-shadow: var(--shadow-raised);
+  }
+  .composer:focus-within:not(.dragging) {
+    outline: 1px solid var(--plate-edge);
+    outline-offset: -1px;
+  }
+  .composer:has(#prompt:focus-visible) {
+    border-color: var(--plate-edge);
+    box-shadow: var(--shadow-raised);
   }
   .composer.dragging {
     outline: 2px dashed var(--accent);
     background: var(--tint);
   }
-  .composer:focus-within {
-    border-color: color-mix(in srgb, var(--accent) 42%, var(--edge));
-    box-shadow:
-      0 0 0 3px var(--glow),
-      0 8px 25px #0000000d;
-  }
-  textarea {
+  #prompt {
     font: 400 var(--chat-size)/1.55 var(--chat);
     border: none;
     background: none;
-    outline: none;
-    box-shadow: none;
+    outline-color: transparent;
+    border-radius: 0;
+    border-inline-start: 1px solid var(--field-edge);
     resize: none;
     display: block;
-    padding: 0 18px;
+    padding: 0 18px 0 17px;
     field-sizing: content;
     min-height: 1lh;
     max-height: min(12lh, 35cqh);
     overflow-y: auto;
     margin: 15px 0 12px;
+  }
+  #prompt:focus-visible {
+    outline: 2px solid transparent;
+    border-inline-start-color: var(--plate-edge);
   }
   .attachments {
     display: flex;
@@ -312,6 +330,10 @@
     font-size: 12px;
     padding: 5px 9px;
     height: 36px;
+    animation: lift var(--dur-short) var(--ease-out);
+  }
+  .chip:not(:disabled):hover {
+    color: var(--danger);
   }
   .chip img {
     width: 26px;
@@ -343,13 +365,24 @@
   }
   .model {
     max-width: 48%;
+    color: var(--fg);
+  }
+  .model :global(.lucide-box) {
+    color: var(--bar-cold);
+  }
+  .model:enabled:hover :global(.lucide-box) {
+    transform: rotate(30deg);
   }
   .level {
     display: flex;
     align-items: center;
     max-width: 24%;
     position: relative;
-    border-radius: 8px;
+    border-radius: var(--radius-control);
+  }
+  .level:focus-within {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 1px;
   }
   .level:hover {
     background: var(--hover);
@@ -367,15 +400,33 @@
     min-width: 32px;
     padding: 0;
     background: var(--action);
-    color: var(--ink);
-    border-radius: 11px;
+    color: var(--color-accent-ink);
+    border-radius: var(--send-shape);
   }
   .controls .stop {
     background: var(--fg);
     color: var(--bg);
   }
-  .send:disabled {
-    opacity: 0.52;
+  .controls .send:disabled {
+    color: var(--sub);
+    background: var(--edge);
+    opacity: 0.72;
+    cursor: not-allowed;
+  }
+  .controls .send:enabled {
+    box-shadow: inset 0 -2px var(--action-line);
+  }
+  .controls .send:enabled:hover :global(.lucide-arrow-up) {
+    transform: translateY(-2px);
+  }
+  .controls .stop:hover {
+    background: var(--sub);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .controls .send:enabled:hover :global(.lucide-arrow-up),
+    .model:enabled:hover :global(.lucide-box) {
+      transform: none;
+    }
   }
   .slash-menu {
     position: absolute;
@@ -383,8 +434,9 @@
     left: 0;
     right: 0;
     z-index: 5;
-    box-shadow: 0 12px 30px #0003;
-    border-radius: 14px;
+    transform-origin: 12% bottom;
+    box-shadow: var(--shadow-popover);
+    border-radius: var(--radius-panel);
     padding: 6px;
     border: 1px solid var(--edge);
     background: var(--raised);
@@ -403,7 +455,14 @@
     font-weight: 400;
   }
   .highlight {
-    background: var(--hover);
+    color: var(--accent);
+  }
+  :global(.conversation.empty) .widget {
+    background: var(--shortcut);
+    color: var(--sun-text);
+    padding-inline: 8px;
+    border-radius: var(--radius-sm);
+    overflow-wrap: anywhere;
   }
   .widget {
     white-space: pre-wrap;

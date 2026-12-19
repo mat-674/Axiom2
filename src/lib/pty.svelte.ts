@@ -6,41 +6,33 @@ import { errorText } from './types.ts';
 import { ws } from './workspace.svelte.ts';
 
 const dark: ITheme = {
-  background: '#14151b',
-  foreground: '#e2e2ed',
-  cursor: '#b4a9ff',
-  selectionBackground: '#534d76',
-  black: '#30313a',
-  brightBlack: '#9696a8',
-  red: '#ff8d97',
-  green: '#73d0a6',
-  yellow: '#e5c27b',
-  blue: '#91acff',
-  cyan: '#77d8db',
-  magenta: '#c0a3ff',
-  white: '#e4e3eb',
+  black: '#323745',
+  brightBlack: '#a1adbf',
+  red: '#ff977e',
+  green: '#76e5a5',
+  yellow: '#ffc571',
+  blue: '#83baff',
+  cyan: '#74d5ee',
+  magenta: '#e3b1ea',
+  white: '#eff3fa',
 };
 const bright: ITheme = {
-  background: '#f7f7fa',
-  foreground: '#252631',
-  cursor: '#6652ce',
-  selectionBackground: '#d7d0f7',
-  black: '#242532',
-  brightBlack: '#666778',
+  black: '#14181f',
+  brightBlack: '#53596b',
   red: '#b8253e',
   brightRed: '#b8253e',
   green: '#116e49',
   brightGreen: '#116e49',
   yellow: '#835d11',
   brightYellow: '#835d11',
-  blue: '#3d50b7',
-  brightBlue: '#3d50b7',
+  blue: '#183ec7',
+  brightBlue: '#183ec7',
   cyan: '#06677c',
   brightCyan: '#06677c',
   magenta: '#7a429e',
   brightMagenta: '#7a429e',
-  white: '#343643',
-  brightWhite: '#1a1b22',
+  white: '#363a42',
+  brightWhite: '#1f262e',
 };
 export const shellName: Record<string, string> = {
   powershell: 'PowerShell',
@@ -64,7 +56,7 @@ export class PtyTab {
   error = $state('');
   private terminal = new Terminal({
     scrollback: 5000,
-    cursorBlink: true,
+    cursorBlink: !matchMedia('(prefers-reduced-motion: reduce)').matches,
     cursorStyle: 'bar',
     cursorWidth: 2,
     lineHeight: 1.16,
@@ -186,7 +178,15 @@ export class PtyTab {
     });
   }
   appearance(light: boolean, fontFamily: string, fontSize: number) {
-    this.terminal.options = { theme: light ? bright : dark, fontFamily, fontSize };
+    const sheet = getComputedStyle(this.host ?? document.querySelector('.shell') ?? document.documentElement);
+    const theme = {
+      ...(light ? bright : dark),
+      background: sheet.getPropertyValue('--terminal-paper').trim(),
+      foreground: sheet.getPropertyValue('--terminal-ink').trim(),
+      cursor: sheet.getPropertyValue('--terminal-cursor').trim(),
+      selectionBackground: sheet.getPropertyValue('--terminal-selection').trim(),
+    };
+    this.terminal.options = { theme, fontFamily, fontSize };
     this.resize();
   }
   focus() {

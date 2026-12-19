@@ -58,7 +58,7 @@
 
 <section aria-label="Обновление Axiom2">
   <div class="head">
-    <strong>Axiom2 · {displayVersion(version)}</strong>
+    <strong>Axiom2 {displayVersion(version)}</strong>
     {#if task}
       <span role="status">
         <LoaderCircle class="spin" size={14} />{task === 'check'
@@ -78,7 +78,7 @@
   {:else if release === null}<p role="status">Установлена последняя стабильная версия Axiom2.</p>
   {:else if release}
     <p>
-      Доступна версия {displayVersion(release.version)} · {Math.ceil(release.size / 1048576)} МиБ · GitHub: {repo}
+      Доступна версия {displayVersion(release.version)} ({Math.ceil(release.size / 1048576)} МиБ). GitHub: {repo}
     </p>
     {#if release.notes}<div class="notes">{release.notes}</div>{/if}
     {#if task === 'install'}<progress max="100" value={percent} aria-label="Загрузка Axiom2"></progress>
@@ -96,7 +96,7 @@
         <Download size={14} />Обновить Axiom2 до {displayVersion(release.version)}
       </button>
     {/if}
-  {:else if repo}<p>Стабильные выпуски GitHub · {repo} · Проверка вручную</p>{/if}
+  {:else if repo}<p>Стабильные выпуски GitHub: {repo}. Проверка вручную.</p>{/if}
 </section>
 
 <style>

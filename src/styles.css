@@ -1,5 +1,23 @@
+/* Hallmark · shape: app screen · genre: modern-minimal · theme: custom · redesign: restyle · copy: verbatim · modes: light+dark
+ * idea: "A line of text takes flight; the editor lands below it." · vibe: "swifts, apricot haze and plum mountains"
+ * paper: #191122 · accent: #ffae99 · display: Unbounded (by request) · body: IBM Plex Sans
+ * nav: kept desktop sidebar · signature: the actual outgoing line takes flight, night and day meet along the printed ridge · states: idle, input, pending, selected, error, success
+ * axes: dark/geometric-sans/chromatic-damson · posture: desktop with quiet thread · contrast: paired · v2.0.0 */
+/* Hallmark · pre-emit critique: P5 H5 E4 S5 R4 V4 · weakest: R, do not move the interface with the wind or leave bright strokes under code. */
+/* Hallmark · waive 24b · The desktop measurements come from Axiom 0.1.2, including the 56px header and 704px composer · Re-spacing the controls would change the approved layout and terminal size. */
+/* Hallmark · dropped trace, axiom.svg · The landscape replaces the decorative wave and duplicate mark in Signature, including the installer. The slot stays in place and the sidebar and messages retain the Axiom logo. */
+/* Hallmark · waive 39b · two multiline choices in the Windows installer and the compact terminal tab strip · Axiom keeps «Нужны права администратора» on the «Для всех пользователей» option, and several вкладки терминала must fit the current toolbar. */
+/* Hallmark · waive 72 · the native window enforces 800px minimum width · Axiom keeps its sidebar, and xterm starts the first cell at its own origin; terminal padding belongs on the outer host to preserve pointer coordinates. */
+/* Hallmark · dismissed 28a · The lazy image is a user attachment in the chat history, not the eagerly loaded Axiom mark. */
+/* Hallmark · dismissed 41 · The paired ink is on the solid action surface only, never on the desktop background. */
+/* Hallmark · finish-review: in-thread · preserve text size in travel, keep one input, interrupt from the current position, never replay a streamed answer. */
+/* Hallmark · answered F4 · Only the project button is solid. The model action is outlined and setup scope options form a radio group. */
+@import url('./tokens.css');
+@import url('./base.css');
+@import url('./afterglow.css');
+@import url('./motion.css');
+
 * {
-  box-sizing: border-box;
   scrollbar-width: thin;
   scrollbar-color: var(--edge) transparent;
 }
@@ -10,12 +28,6 @@
   font-synthesis: none;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
-}
-body {
-  overflow: hidden;
-}
-::selection {
-  background: #9382ef55;
 }
 button,
 input,
@@ -34,30 +46,49 @@ button {
   justify-content: center;
   gap: 8px;
   line-height: 1.35;
-  font-weight: 510;
-  border-radius: 8px;
+  font-weight: 500;
+  border-radius: var(--radius-control);
   padding: 0;
   transition:
-    background 0.13s,
-    color 0.13s,
-    opacity 0.13s;
+    transform var(--dur-micro) var(--ease-out),
+    opacity var(--dur-micro) var(--ease-out);
+}
+button:not(:disabled):active:not(.grip) {
+  transform: translateY(1px);
 }
 button:disabled,
 select:disabled,
+input:disabled,
+textarea:disabled,
 fieldset:disabled {
-  opacity: 0.5;
-  cursor: default;
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 button:focus-visible,
+summary:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
 select:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+  outline: 2px solid var(--color-focus);
+}
+button:focus-visible {
+  transition: none;
+}
+.sidebar nav > button,
+.suggestions button,
+.link,
+.start-actions button {
+  white-space: nowrap;
 }
 svg {
   flex-shrink: 0;
 }
 svg.lucide {
-  stroke-width: 1.7;
+  stroke-width: 1.8;
+  stroke-linejoin: bevel;
+}
+button:not(:disabled) > svg.lucide:not(.spin) {
+  transition: transform var(--dur-short) var(--ease-out);
 }
 h1,
 h2,
@@ -70,11 +101,12 @@ h1,
 h2 {
   font-family: var(--display);
   font-weight: 500;
-  letter-spacing: -0.025em;
+  letter-spacing: -0.035em;
   line-height: 1.3;
 }
 h1 {
   font-size: var(--display-size);
+  letter-spacing: -0.045em;
   text-wrap: balance;
 }
 h2 {
@@ -97,13 +129,27 @@ p {
 }
 small {
   color: var(--muted);
-  font-size: calc(1rem - 1.5px);
+  font-size: max(11px, calc(1rem - 1.5px));
 }
 kbd {
   margin-left: auto;
-  font: 400 calc(1rem - 2px) var(--ui);
+  position: relative;
+  font: 450 max(11px, calc(1rem - 2px)) var(--ui);
   white-space: nowrap;
   color: var(--muted);
+  isolation: isolate;
+}
+kbd::before {
+  content: '';
+  position: absolute;
+  inset: -2px -5px;
+  border-radius: var(--radius-sm);
+  background: var(--key);
+  box-shadow: inset 0 0 0 1px var(--edge);
+  z-index: -1;
+}
+.md strong {
+  font-weight: 600;
 }
 code,
 pre {
@@ -111,78 +157,58 @@ pre {
   letter-spacing: normal;
 }
 .shell {
-  --bg: #111216;
-  --side: #17181e;
-  --panel: #1b1c23;
-  --raised: #1e1f27;
-  --input: #14151b;
-  --fg: #ededf3;
-  --sub: #b1b1bf;
-  --muted: #858693;
-  --edge: #383943;
-  --line: #292a33;
-  --hover: #ffffff0b;
-  --tint: #a598ff1a;
-  --bubble: #282835;
-  --glow: #8575ef10;
-  --wave: #9c8cff;
-  --accent: #b4a9ff;
-  --action: #b6aaff;
-  --ink: #221c3c;
-  --danger: #fd959c;
-  --green: #73d0a6;
+  position: relative;
+  isolation: isolate;
   display: flex;
   height: 100dvh;
   color: var(--fg);
   background: var(--bg);
-  color-scheme: dark;
   letter-spacing: normal;
   user-select: none;
 }
-.shell.light {
-  --bg: #fff;
-  --side: #f6f6f9;
-  --panel: #fdfdff;
-  --raised: #fff;
-  --input: #f7f7fa;
-  --fg: #252631;
-  --sub: #575b6a;
-  --muted: #757685;
-  --edge: #dbdce5;
-  --line: #e7e7ee;
-  --hover: #2023420c;
-  --tint: #7761ec13;
-  --bubble: #f0effa;
-  --glow: #7e6eee0a;
-  --wave: #8574ee;
-  --accent: #6652ce;
-  --action: #6854da;
-  --ink: #fff;
-  --danger: #bf3541;
-  --green: #279b6e;
-  color-scheme: light;
+.workspace :is(.empty, .intro) > h1,
+.wizard h1 {
+  position: relative;
+  text-shadow: 0 1px 4px var(--eclipse);
+}
+main > header {
+  --header-line: var(--line);
+}
+.intro .secondary,
+.intro .last {
+  background: var(--shortcut);
+}
+.intro .last {
+  padding: 4px 8px;
+}
+.footnote,
+.intro > p,
+.wizard .subtitle {
+  text-shadow: 0 1px 3px var(--eclipse);
+}
+.sidebar,
+.wizard,
+.shell > main {
+  isolation: isolate;
 }
 input:not([type='checkbox']),
 textarea,
 select {
   min-width: 0;
   width: 100%;
-  border: 1px solid var(--edge);
+  border: 1px solid var(--field-edge);
   background: var(--input);
-  border-radius: 8px;
-  outline: none;
+  border-radius: var(--radius-control);
   padding: 9px 11px;
   font-size: 1rem;
-  font-weight: 420;
-  transition:
-    border-color 0.15s,
-    box-shadow 0.15s;
+  font-weight: 450;
 }
-input:not([type='checkbox']):focus,
-textarea:focus,
-select:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--tint);
+:where(input, textarea, select):not(:disabled):hover {
+  border-color: var(--muted);
+}
+:where(input, textarea, select)[aria-invalid='true'] {
+  outline: 2px solid var(--danger);
+  outline-offset: -2px;
 }
 input::placeholder,
 textarea::placeholder {
@@ -225,9 +251,9 @@ input[type='checkbox'] {
   padding: 9px 14px;
   min-height: 36px;
   font-size: 1rem;
-  font-weight: 535;
+  font-weight: 575;
   border: 1px solid transparent;
-  border-radius: 9px;
+  border-radius: var(--radius-control);
 }
 .icon {
   width: 30px;
@@ -244,19 +270,26 @@ input[type='checkbox'] {
 }
 .primary {
   background: var(--action);
-  color: var(--ink);
+  color: var(--color-accent-ink);
+  font-weight: 610;
 }
-.primary:not(:disabled):hover,
-.send:not(:disabled):hover {
-  filter: brightness(1.075);
+.primary:not(.destructive) {
+  box-shadow: inset 0 -2px var(--action-line);
+}
+.primary:not(.destructive):enabled:active {
+  box-shadow: none;
+}
+.primary:not(:disabled, .destructive):hover,
+.controls .send:not(:disabled):hover {
+  background: var(--action-hover);
 }
 .secondary {
-  background: var(--raised);
+  background: transparent;
   border-color: var(--edge);
   color: var(--fg);
 }
 .secondary:not(:disabled):hover {
-  background: color-mix(in srgb, var(--raised), var(--fg) 5%);
+  background: var(--hover);
 }
 .compact {
   min-height: 29px;
@@ -290,14 +323,56 @@ input[type='checkbox'] {
   }
 }
 .sidebar {
-  width: clamp(max(222px, 17rem), 21vw, 278px);
-  background: var(--side);
-  border-right: 1px solid var(--line);
+  width: var(--rail-width);
+  background-color: var(--wing);
+  border-right: 1px solid var(--rail-edge);
   display: flex;
   flex-direction: column;
   padding: 0 12px;
-  color: var(--sub);
+  color: var(--rail-sub);
   flex-shrink: 0;
+}
+.sidebar :where(.brand, nav, .section-title, .folder, .chat, .no-projects, .sidebar-row, .tree, .search) {
+  --color-focus: var(--rail-accent);
+}
+.sidebar .brand .icon,
+.sidebar .section-title .icon,
+.sidebar-row .icon.more,
+.sidebar .no-projects p,
+.sidebar .projects .tree > p,
+.chat small {
+  color: var(--rail-muted);
+}
+.sidebar :is(.brand, .section-title, .sidebar-row, .search) .icon:enabled:hover {
+  background: var(--rail-hover);
+  color: var(--rail-ink);
+}
+.sidebar :is(.brand, .folder, .chat, .section-title, .tree, .no-projects, .bottom, nav) :focus-visible,
+.sidebar :is(.chat, .folder, .more):focus-visible {
+  outline-color: var(--rail-accent);
+}
+.sidebar dialog :focus-visible {
+  outline-color: var(--accent);
+}
+.sidebar kbd {
+  color: var(--rail-muted);
+  font-weight: 500;
+}
+.sidebar kbd::before {
+  background: var(--rail-key);
+  box-shadow:
+    inset 0 0 0 1px var(--rail-edge),
+    0 1px var(--rail-edge);
+}
+.sidebar :where(.brand, .folder, .chat, .section-title, .bottom, .no-projects, kbd) {
+  font-variant-numeric: tabular-nums;
+}
+.sidebar > nav:not(.bottom) > button:not(.new),
+.bottom button {
+  font-weight: 535;
+}
+.sidebar .projects .more:focus-visible {
+  outline-offset: -2px;
 }
 .brand {
   display: flex;
@@ -305,18 +380,18 @@ input[type='checkbox'] {
   align-items: center;
   height: 67px;
   padding: 0 4px 0 10px;
-  color: var(--fg);
+  color: var(--rail-ink);
   flex-shrink: 0;
 }
 .brand span {
-  font-family: 'Unbounded Variable', var(--ui);
+  font-family: var(--font-display);
   font-size: 18px;
   font-weight: 650;
-  letter-spacing: -0.035em;
+  letter-spacing: -0.055em;
 }
 .brand sup {
   font-size: 11px;
-  color: var(--accent);
+  color: var(--rail-accent);
   font-weight: 650;
   vertical-align: top;
   margin-left: 1px;
@@ -333,47 +408,65 @@ input[type='checkbox'] {
   padding: 0 11px;
   gap: 10px;
   justify-content: flex-start;
-  font-weight: 475;
+  font-weight: 500;
   text-align: left;
 }
 .sidebar nav > button:not(:disabled):hover,
 .folder:not(:disabled):hover,
 .chat:not(:disabled):hover {
-  color: var(--fg);
-  background: var(--hover);
+  color: var(--rail-ink);
+  background: var(--rail-hover);
 }
 .sidebar nav .new {
-  background: var(--tint);
-  color: var(--accent);
-  font-weight: 570;
+  background: var(--rail-control);
+  color: var(--rail-on-control);
+  font-weight: 580;
   margin-bottom: 3px;
   height: 38px;
-  border: 1px solid color-mix(in srgb, var(--accent) 10%, transparent);
+  border: 1px solid transparent;
+  box-shadow: 0 1px 0 var(--rail-edge);
 }
 .sidebar .new kbd {
   color: inherit;
-  opacity: 0.72;
+}
+.sidebar .new kbd::before {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, currentColor 32%, transparent);
 }
 .sidebar nav .new:not(:disabled):hover {
-  background: color-mix(in srgb, var(--accent) 17%, transparent);
-  color: var(--accent);
+  background: var(--rail-control-hover);
+  color: var(--rail-on-control);
+}
+.sidebar nav button:enabled:hover > .lucide-square-pen {
+  transform: rotate(-12deg);
 }
 .sidebar .search {
   display: flex;
   align-items: center;
   padding: 0 3px 0 10px;
-  background: var(--input);
-  border: 1px solid var(--edge);
-  border-radius: 8px;
+  color: var(--rail-ink);
+  background: var(--rail-current);
+  border: 1px solid var(--rail-muted);
+  border-radius: var(--radius-control);
   height: 36px;
 }
+.sidebar .search:focus-within {
+  outline: 2px solid var(--color-focus);
+  outline-offset: -1px;
+}
 .sidebar .search input {
+  outline-color: transparent;
+  caret-color: var(--rail-accent);
   padding: 3px 7px;
   background: none;
   border: none;
   box-shadow: none;
 }
+.sidebar .search input::placeholder {
+  color: var(--rail-muted);
+}
 .projects {
+  scrollbar-color: var(--rail-edge) transparent;
   flex: 1;
   overflow: auto;
   min-height: 0;
@@ -384,10 +477,9 @@ input[type='checkbox'] {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 11px;
-  font-weight: 560;
-  letter-spacing: 0.25px;
-  color: var(--muted);
+  font-size: 12px;
+  font-weight: 575;
+  color: var(--rail-muted);
   padding: 0 2px 6px 11px;
 }
 .section-title button {
@@ -400,33 +492,40 @@ input[type='checkbox'] {
   height: 34px;
 }
 .folder.active {
-  color: var(--fg);
-  font-weight: 550;
+  color: var(--rail-ink);
+  font-weight: 620;
+}
+.folder.active .lucide-folder-open {
+  color: var(--rail-accent);
 }
 .tree {
-  border-left: 1px solid var(--edge);
+  animation: select-in var(--dur-short) var(--ease-out);
+  border-left: 1px solid var(--rail-edge);
   margin: 1px 0 8px 13px;
   padding: 0 0 0 7px;
 }
 .chat {
   font-size: calc(1rem - 1px);
-  font-weight: 420;
+  font-weight: 480;
   height: 32px;
   line-height: 32px;
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   margin-bottom: 1px;
   padding: 0 9px;
 }
 .chat small {
-  font-size: 10px;
+  font-size: 11px;
   white-space: nowrap;
 }
-.chat.current {
-  background: var(--hover);
-  color: var(--fg);
+.chat.current,
+.chat.current:enabled:hover {
+  background: transparent;
+  color: var(--rail-ink);
+  font-weight: 575;
 }
 .chat:disabled {
   opacity: 0.78;
+  cursor: not-allowed;
 }
 .tree p,
 .no-projects p {
@@ -436,7 +535,7 @@ input[type='checkbox'] {
 .no-projects {
   display: flex;
   gap: 8px;
-  color: var(--muted);
+  color: var(--rail-muted);
   align-items: flex-start;
   padding: 6px 11px;
 }
@@ -444,26 +543,25 @@ input[type='checkbox'] {
   margin-top: 3px;
 }
 .bottom {
-  border-top: 1px solid var(--line);
+  border-top: 1px solid var(--rail-edge);
   padding: 11px 0 16px;
 }
 .bottom svg {
-  color: var(--muted);
+  color: var(--rail-sub);
 }
 .bottom button.terminalActive,
 .terminalActive svg {
-  color: var(--accent);
+  color: var(--rail-accent);
 }
 .term-count {
-  background: var(--tint);
+  background: var(--rail-accent);
   font-size: 11px;
   padding: 1px 5px;
-  border-radius: 6px;
-  color: var(--accent);
+  border-radius: var(--radius-sm);
+  color: var(--rail-on-control);
 }
 .term-count.marked {
-  background: var(--accent);
-  color: var(--ink);
+  box-shadow: inset 0 -2px var(--rail-ink);
 }
 main {
   position: relative;
@@ -471,7 +569,7 @@ main {
   flex: 1;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  overflow: clip;
 }
 main > header {
   height: 56px;
@@ -481,7 +579,8 @@ main > header {
   color: var(--muted);
   padding: 0 22px 0 25px;
   flex-shrink: 0;
-  border-bottom: 1px solid var(--line);
+  background: var(--canopy);
+  border-bottom: 1px solid var(--header-line);
 }
 .crumb {
   color: var(--sub);
@@ -498,8 +597,9 @@ main > header {
   max-width: 56%;
 }
 .status {
-  border: 1px solid var(--line);
-  border-radius: 15px;
+  border: 1px solid var(--edge);
+  border-radius: var(--radius-control);
+  background: var(--side);
   gap: 7px;
   padding: 5px 10px;
   color: var(--sub);
@@ -511,14 +611,31 @@ main > header {
   background: var(--hover);
 }
 .status span {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
+  width: 9px;
+  height: 8px;
   background: var(--muted);
+  clip-path: polygon(
+    0 60%,
+    20% 60%,
+    20% 100%,
+    0 100%,
+    0 60%,
+    40% 60%,
+    40% 30%,
+    60% 30%,
+    60% 100%,
+    40% 100%,
+    40% 60%,
+    80% 60%,
+    80% 0,
+    100% 0,
+    100% 100%,
+    80% 100%,
+    80% 60%
+  );
 }
 .status .online {
   background: var(--green);
-  box-shadow: 0 0 0 3px #68dbab10;
 }
 .status .pending {
   background: var(--accent);
@@ -597,7 +714,7 @@ main > header {
 .start-actions button {
   height: 40px;
   padding-inline: 17px;
-  border-radius: 11px;
+  border-radius: var(--radius-control);
 }
 .last {
   position: absolute;
@@ -628,9 +745,10 @@ main > header {
 .suggestions button {
   font-size: calc(1rem - 1px);
   color: var(--sub);
-  font-weight: 440;
+  font-weight: 480;
   padding: 7px 11px;
-  border-radius: 16px;
+  border-radius: var(--radius-control);
+  background: var(--shortcut);
   border: 1px solid var(--line);
 }
 .suggestions button:hover {
@@ -638,7 +756,15 @@ main > header {
   color: var(--fg);
 }
 .suggestions svg {
-  color: var(--muted);
+  color: var(--sub);
+}
+.suggestions button:hover svg {
+  color: var(--accent);
+}
+@media (prefers-reduced-motion: reduce) {
+  .sidebar nav button:enabled:hover > .lucide-square-pen {
+    transform: none;
+  }
 }
 .footnote {
   flex-shrink: 0;
@@ -669,7 +795,8 @@ main > header {
   max-width: 76vw;
   overflow: auto;
   max-height: 30vh;
-  box-shadow: 0 8px 25px #0003;
+  box-shadow: var(--shadow-raised);
+  animation: toast-in var(--dur-short) var(--ease-out);
   padding: 11px 18px;
   font-size: 12px;
   border: 1px solid var(--edge);
@@ -684,15 +811,6 @@ main > header {
   }
   .empty .dock {
     margin-top: 17px;
-  }
-  .empty .signature {
-    height: 82px;
-  }
-  .empty .signature svg {
-    top: -35px;
-  }
-  .empty .signature img {
-    width: 58px;
   }
   .suggestions {
     margin-top: 13px;
@@ -711,8 +829,33 @@ main > header {
     width: calc(100% - 48px);
   }
 }
+@media (width < 800px) {
+  dialog .options button {
+    white-space: nowrap;
+  }
+}
+@keyframes toast-in {
+  from {
+    transform: translate(-50%, -6px);
+    opacity: 0.35;
+  }
+}
+@keyframes switch-icon {
+  from {
+    transform: rotate(-35deg) scale(0.82);
+    opacity: 0.5;
+  }
+}
+header .lucide-sun,
+header .lucide-moon {
+  animation: switch-icon var(--dur-short) var(--ease-out);
+}
+.banner,
+.working {
+  animation: lift var(--dur-short) var(--ease-out);
+}
 @media (prefers-reduced-motion: reduce) {
-  * {
-    transition: none !important;
+  button:not(:disabled):active:not(.grip) {
+    transform: none;
   }
 }

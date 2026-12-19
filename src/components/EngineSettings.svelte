@@ -176,7 +176,10 @@
   .options .chosen {
     background: var(--tint);
     color: var(--accent);
-    border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+    border-color: var(--tint-edge);
+  }
+  .chosen :global(.lucide-check) {
+    animation: select-in var(--dur-short) var(--ease-out);
   }
   .chosen small {
     color: inherit;

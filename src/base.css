@@ -1,0 +1,242 @@
+/* Hallmark · shape: app screen · genre: modern-minimal · theme: custom · redesign: restyle · Axiom² · Послесвечение / Движение · v2.0.0 */
+/* Hallmark · pre-emit critique: P5 H4 E4 S5 R4 V4 · weakest: R, distinguish typing, send and theme motion, all optional. */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+html,
+body {
+  overflow-x: clip;
+}
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+}
+[hidden] {
+  display: none !important;
+}
+::selection {
+  background: var(--selection);
+  color: var(--fg);
+}
+:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+:is(input:not([type='checkbox']), textarea, select):focus-visible {
+  outline-offset: -2px;
+}
+:where(input, textarea, select) {
+  caret-color: var(--accent);
+}
+h1,
+h2,
+h3,
+h4 {
+  min-width: 0;
+  overflow-wrap: break-word;
+  text-wrap: balance;
+}
+p {
+  text-wrap: pretty;
+}
+small,
+kbd,
+time,
+.term-count {
+  font-variant-numeric: tabular-nums;
+}
+@keyframes lift {
+  from {
+    opacity: 0.45;
+    transform: translateY(5px);
+  }
+}
+@keyframes select-in {
+  from {
+    opacity: 0.4;
+    transform: translateX(-3px);
+  }
+}
+@keyframes settle {
+  from {
+    opacity: 0.33;
+    transform: translateY(6px) scale(0.992);
+  }
+}
+@keyframes negative {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes positive {
+  to {
+    opacity: 0;
+  }
+}
+/* Only dissolve the stationary ink. A snapshot of the whole page would give
+   every bird a second silhouette 20–40px behind it during a change of light. */
+:root:not(:has(dialog[open])) {
+  view-transition-name: none;
+}
+.shell:not(:has(dialog[open])) > aside {
+  view-transition-name: rail;
+}
+.shell:not(:has(dialog[open])) > main {
+  view-transition-name: work;
+}
+.shell:not(:has(dialog[open])) .haze {
+  view-transition-name: title-light;
+}
+.shell:not(:has(dialog[open])) .exposure {
+  view-transition-name: reading-light;
+}
+::view-transition {
+  pointer-events: none;
+}
+::view-transition-group(*) {
+  animation-duration: 420ms;
+}
+::view-transition-old(*) {
+  animation: positive 420ms ease-in-out both;
+}
+::view-transition-new(*) {
+  animation: negative 420ms ease-in-out both;
+}
+/* Daylight rolls over the stationary interface as the mountain print warms.
+   Slide a soft-edged sleeve over the day plate and move its contents back by
+   exactly the same distance. Use the independent translate property on both
+   layers: mixing an additive group transform with a replacement transform on
+   the image pair can put the two on different frames in WebView2. Leave the
+   browser's placement transform alone. Dusk runs in reverse. */
+@supports (translate: 0 0) and (mask-composite: exclude) {
+  @media (prefers-reduced-motion: no-preference) {
+    :root {
+      --fringe: 22dvh;
+      --light-time: 588ms;
+    }
+    .shell.light:not(:has(dialog[open])) > aside {
+      view-transition-name: day-rail;
+    }
+    .shell.light:not(:has(dialog[open])) > main {
+      view-transition-name: day-work;
+    }
+    .shell.light:not(:has(dialog[open])) .exposure {
+      view-transition-name: day-reading;
+    }
+    ::view-transition-old(day-reading),
+    ::view-transition-new(day-reading),
+    ::view-transition-old(reading-light),
+    ::view-transition-new(reading-light),
+    ::view-transition-old(work),
+    ::view-transition-new(work),
+    ::view-transition-old(rail),
+    ::view-transition-new(rail),
+    ::view-transition-old(day-work),
+    ::view-transition-new(day-work),
+    ::view-transition-old(day-rail),
+    ::view-transition-new(day-rail) {
+      animation: none;
+      mix-blend-mode: normal;
+    }
+    ::view-transition-group(day-work),
+    ::view-transition-group(day-rail),
+    ::view-transition-group(day-reading),
+    ::view-transition-group(reading-light),
+    ::view-transition-group(work),
+    ::view-transition-group(rail) {
+      z-index: 3;
+      height: calc(100dvh + var(--fringe));
+      overflow: clip;
+      mask-image: var(--incline);
+      mask-size: 100vw calc(100dvh + var(--fringe));
+      mask-position: right top;
+      mask-repeat: no-repeat;
+      animation: daylight var(--light-time) var(--ease-glide) both;
+    }
+    /* The other half of the same cut. No dark sheet underneath a translucent
+       day page and no ghost of the other theme's type above the ridge. */
+    ::view-transition-group(reading-light),
+    ::view-transition-group(work),
+    ::view-transition-group(rail) {
+      z-index: 1;
+      height: calc(200dvh + var(--fringe) * 2);
+      mask-image: linear-gradient(var(--void), var(--void)), var(--incline);
+      mask-size:
+        100% 100%,
+        100vw calc(100dvh + var(--fringe));
+      mask-composite: exclude;
+    }
+    ::view-transition-group(day-rail),
+    ::view-transition-group(rail) {
+      mask-position: left top;
+    }
+    ::view-transition-group(reading-light) {
+      z-index: 0;
+    }
+    ::view-transition-group(day-reading) {
+      z-index: 2;
+    }
+    ::view-transition-image-pair(work),
+    ::view-transition-image-pair(rail),
+    ::view-transition-image-pair(reading-light),
+    ::view-transition-image-pair(day-work),
+    ::view-transition-image-pair(day-rail),
+    ::view-transition-image-pair(day-reading) {
+      height: 100dvh;
+      animation: stand-still var(--light-time) var(--ease-glide) both;
+    }
+    :root:has(.shell:not(.light))::view-transition-group(reading-light),
+    :root:has(.shell:not(.light))::view-transition-image-pair(reading-light),
+    :root:has(.shell:not(.light))::view-transition-group(work),
+    :root:has(.shell:not(.light))::view-transition-group(rail),
+    :root:has(.shell:not(.light))::view-transition-image-pair(work),
+    :root:has(.shell:not(.light))::view-transition-image-pair(rail),
+    :root:has(.shell:not(.light))::view-transition-group(day-reading),
+    :root:has(.shell:not(.light))::view-transition-image-pair(day-reading),
+    :root:has(.shell:not(.light))::view-transition-group(day-work),
+    :root:has(.shell:not(.light))::view-transition-group(day-rail),
+    :root:has(.shell:not(.light))::view-transition-image-pair(day-work),
+    :root:has(.shell:not(.light))::view-transition-image-pair(day-rail) {
+      animation-direction: reverse;
+      animation-timing-function: cubic-bezier(0.84, 0, 0.67, 0.96);
+    }
+  }
+}
+@keyframes daylight {
+  from {
+    translate: 0 calc(-100dvh - var(--fringe));
+  }
+  to {
+    translate: 0 0;
+  }
+}
+@keyframes stand-still {
+  from {
+    translate: 0 calc(100dvh + var(--fringe));
+  }
+  to {
+    translate: 0 0;
+  }
+}
+@keyframes appear {
+  from {
+    opacity: 0.25;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after,
+  dialog::backdrop,
+  ::view-transition-group(*),
+  ::view-transition-image-pair(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    transition: none !important;
+    animation: none !important;
+    scroll-behavior: auto !important;
+  }
+}

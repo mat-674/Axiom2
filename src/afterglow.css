@@ -1,0 +1,88 @@
+/* Hallmark · shape: app screen · genre: modern-minimal · theme: custom · redesign: restyle · Axiom² · Послесвечение · v2.0.0 */
+/* Hallmark · pre-emit critique: P5 H5 E4 S5 R4 V4 · weakest: R, no bright streaks in the reading measure or meter beside Send. */
+.shell .workspace :is(.intro, .empty) > h1 {
+  color: var(--sky-title);
+  text-shadow: none;
+}
+.shell .workspace .intro > p {
+  color: var(--sky-title);
+  text-shadow: none;
+  font-weight: 450;
+}
+.shell .intro .secondary,
+.shell .intro .last {
+  color: var(--sun-text);
+}
+.shell .workspace:has(.empty, .intro) .footnote {
+  color: var(--snow);
+  text-shadow: 0 1px 3px var(--void);
+}
+.shell .suggestions button {
+  color: var(--sun-text);
+  border-color: transparent;
+  border-radius: 17px;
+}
+.shell .empty .composer {
+  box-shadow: 0 6px 0 var(--depth);
+}
+.shell .workspace .composer:focus-within:not(.dragging) {
+  outline: 2px solid var(--plate-edge);
+  outline-offset: -2px;
+}
+.shell:has(.terminal:not(.hidden)) .workspace:has(.intro, .empty) .footnote {
+  background: linear-gradient(transparent, var(--ridge-ink) 35%);
+}
+.shell .sidebar .new {
+  border-radius: 12px;
+}
+.shell.light :is(.brand, .answer) img {
+  content: var(--logo-day);
+}
+/* Connecting and offline states have no heading to position the haze. */
+.shell .workspace .intro:not(:has(h1)) {
+  color: var(--sky-title);
+}
+.shell .intro .retry {
+  color: var(--sun-text);
+  background: var(--shortcut);
+}
+.shell kbd::before {
+  box-shadow: none;
+}
+.shell .sidebar .tree {
+  border-color: transparent;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .shell .workspace :is(.empty, .intro) > h1 {
+    animation: title-in 0.38s var(--ease-out) 120ms backwards;
+  }
+  .shell .suggestions button {
+    animation: shortcut-in 0.31s var(--ease-out) 0.24s backwards;
+  }
+  .shell .suggestions button:nth-child(2) {
+    animation-delay: 275ms;
+  }
+  .shell .suggestions button:nth-child(3) {
+    animation-delay: 310ms;
+  }
+}
+@keyframes title-in {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes shortcut-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}

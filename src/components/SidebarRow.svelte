@@ -172,7 +172,10 @@
     flex-wrap: wrap;
   }
   .destructive {
-    color: white;
-    background: #bf354b;
+    color: var(--danger-ink);
+    background: var(--danger-fill);
+  }
+  .destructive:not(:disabled):hover {
+    background: color-mix(in oklab, var(--danger-fill), var(--color-accent-ink) 8%);
   }
 </style>

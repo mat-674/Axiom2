@@ -384,9 +384,9 @@
   .project {
     padding: 12px 14px;
     border: 1px solid var(--line);
-    border-radius: 11px;
+    border-radius: var(--radius-panel);
     margin-top: 8px;
-    background: var(--input);
+    background: var(--raised);
   }
   .project {
     background: var(--tint);
@@ -398,9 +398,7 @@
     flex-shrink: 0;
     width: 31px;
     height: 31px;
-    border-radius: 9px;
-    color: var(--accent);
-    background: var(--tint);
+    color: var(--sub);
   }
   .ellipsis,
   small {

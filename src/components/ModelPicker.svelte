@@ -60,14 +60,18 @@
     display: flex;
     align-items: center;
     padding: 8px 18px;
-    border-bottom: 1px solid var(--line);
+    border-bottom: 1px solid var(--field-edge);
     color: var(--sub);
   }
   .search input {
     border: none;
     background: none;
     box-shadow: none;
-    outline: none;
+    outline-color: transparent;
+  }
+  .search:focus-within {
+    box-shadow: inset 0 -2px var(--color-focus);
+    color: var(--accent);
   }
   .results {
     max-height: 53vh;
@@ -96,6 +100,10 @@
   }
   .results button {
     width: 100%;
+  }
+  .results button:has(:global(.lucide-check)) {
+    background: var(--tint);
+    color: var(--accent);
   }
   .results button :global(svg) {
     color: var(--accent);

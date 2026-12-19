@@ -1,0 +1,359 @@
+/* Hallmark · checked: 2026-12-19 · genre: modern-minimal (inferred) · shape: app screen
+ * built: Hallmark · theme: custom · nav: desktop rail · footer: model · redesign: restyle · v2.0.0 */
+/* Pre-emit critique: P5 H5 E5 S5 R4 V4 · weakest: R, no movement on individual keystrokes or tokens. */
+/* Calm. The large moves divide or restore space. Small ones are marked in ink. */
+.shell {
+  overflow: clip;
+}
+.shell .universe {
+  transform-origin: right center;
+}
+.shell.collapsed .universe {
+  inset-inline-start: 0;
+}
+.shell.sliding > .sidebar {
+  z-index: 3;
+}
+.shell.collapsed > .sidebar {
+  position: absolute;
+  inset: 0 auto 0 0;
+}
+.shell.sliding > main {
+  overflow: visible;
+}
+.shell.sliding .workspace {
+  z-index: 0;
+}
+.shell.sliding main > header {
+  position: relative;
+  z-index: 4;
+}
+.shell.sliding main > header::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 0 0 -1px calc(-1 * var(--rail-width));
+  background: var(--canopy);
+  border-bottom: 1px solid var(--header-line);
+}
+.shell > main .terminal {
+  z-index: 3;
+}
+.shell .terminal.lifting::after,
+.shell.sliding .terminal::after {
+  content: '';
+  position: absolute;
+  inset: 100% 0 auto;
+  height: 100dvh;
+  background: var(--terminal-paper);
+  pointer-events: none;
+}
+.shell.sliding .terminal::after {
+  inset: 0 auto 0 100%;
+  width: var(--rail-width);
+}
+.shell .workspace.covered:has(+ .terminal.lifting.full) {
+  display: flex;
+  margin-bottom: var(--reserve);
+}
+.shell .workspace.covered + .terminal.lifting.full {
+  position: absolute;
+  inset: 56px 0 0;
+}
+@container (height < 365px) {
+  .shell .workspace:has(+ .terminal.lifting) .conversation {
+    overflow: visible;
+  }
+}
+.shell .conversation:not(.empty) > .signature {
+  display: none;
+}
+.shell .conversation:not(.empty) :is(h1, .suggestions)[inert] {
+  position: absolute;
+  top: var(--depart);
+  width: var(--measure);
+  left: 50%;
+  translate: -50% 0;
+  margin: 0;
+  pointer-events: none;
+  z-index: -1;
+  color: var(--sky-title);
+}
+.shell .conversation:not(.empty) > .dock:not(.departing) {
+  z-index: 2;
+}
+.shell .thread:has(+ .departing) .history .user > div {
+  z-index: 3;
+}
+.shell .departing #prompt::placeholder {
+  opacity: 0;
+}
+.shell .compose .controls {
+  position: relative;
+}
+.shell .compose #prompt {
+  transform-origin: left center;
+}
+.shell .conversation.empty > .thread[inert] {
+  position: absolute;
+  inset: 0 0 auto;
+  height: var(--reading-height);
+  text-align: left;
+  pointer-events: none;
+}
+/* Put the inactive writing surface away under a model chooser. The active dialog
+   lives under .dock, so never hide/inert the entire main, its ancestors, or focus. */
+.shell:has(dialog[open]:not([inert]) .results) .workspace .empty > h1,
+.shell:has(dialog[open]:not([inert]) .results) .workspace .suggestions {
+  opacity: 0;
+}
+.shell .sidebar nav,
+.shell .tree,
+.shell .layout > aside,
+.shell .tab-list,
+.shell .tabs,
+.shell .scopes,
+.shell .slash-menu {
+  isolation: isolate;
+}
+.shell
+  :is(
+    .sidebar nav > button,
+    .chat,
+    .layout > aside button,
+    .tabs button,
+    .scopes button,
+    .slash-menu button,
+    .term-tab
+  ) {
+  position: relative;
+}
+.shell .sidebar nav > button:enabled:not(.new):hover {
+  background: none;
+}
+.shell .sidebar nav > button:enabled:not(.new)::after {
+  position: absolute;
+  content: '';
+  pointer-events: none;
+  inset: 0;
+  border-radius: inherit;
+  opacity: 0;
+  background: var(--rail-hover);
+  z-index: -1;
+}
+.shell .sidebar nav > button:enabled:not(.new):hover::after {
+  opacity: 1;
+}
+.shell
+  :is(
+    .chat.current,
+    .tabs [aria-pressed='true'],
+    .slash-menu .highlight,
+    .term-tab.current,
+    .scopes .chosen
+  )::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  z-index: -1;
+  pointer-events: none;
+  background: var(--tint);
+}
+.shell .tree .current::before {
+  box-shadow: inset 3px 0 var(--rail-accent);
+}
+.shell .term-tab.current::before {
+  box-shadow: inset 0 0 0 1px var(--tint-edge);
+}
+.shell .tabs [aria-pressed='true']::before {
+  background: var(--raised);
+  box-shadow: var(--shadow-raised);
+}
+.shell .scopes .chosen {
+  isolation: isolate;
+}
+.shell .scopes .chosen::before {
+  box-shadow: inset 3px 0 var(--accent);
+}
+/* The command and list highlights can slide as sheets. The solid settings
+   selection reverses contrast, so move its edge only, never cover the labels. */
+.shell .layout > aside .chosen::before {
+  content: '';
+  position: absolute;
+  inset: 7px auto 7px -8px;
+  width: 3px;
+  border-radius: var(--radius-sm);
+  background: var(--rail-accent);
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .shell .workspace .intro :is(p, .start-actions, .last) {
+    animation: ink-up 330ms var(--ease-out) 110ms backwards;
+  }
+  .shell .workspace .empty > h1,
+  .shell .workspace .suggestions {
+    transition: opacity var(--dur-micro) var(--ease-out);
+  }
+  .shell .workspace .composer {
+    animation: lay-paper var(--dur-land) var(--ease-out) backwards;
+  }
+  .shell .composer #prompt::placeholder {
+    transition: opacity var(--dur-micro) var(--ease-out);
+  }
+  .shell .departing #prompt::placeholder {
+    transition: none;
+  }
+  .shell .workspace .intro :is(.start-actions, .last) {
+    animation-delay: 170ms;
+  }
+  .shell .sidebar .search {
+    animation: unfold 255ms var(--ease-out);
+    transform-origin: 18px center;
+  }
+  .shell .sidebar nav button:has(.lucide-search) {
+    animation: ink-right var(--dur-short) var(--ease-out);
+  }
+  .shell .sidebar .tree > .sidebar-row {
+    animation: ink-right 255ms var(--ease-out) backwards;
+  }
+  .shell .sidebar .tree > .sidebar-row:nth-child(2) {
+    animation-delay: 32ms;
+  }
+  .shell .sidebar .tree > .sidebar-row:nth-child(3) {
+    animation-delay: 64ms;
+  }
+  .shell .sidebar .tree > .sidebar-row:nth-child(n + 4) {
+    animation-delay: 85ms;
+  }
+  .shell header .title,
+  .shell .model .ellipsis,
+  .shell .level .ellipsis {
+    animation: exchange 260ms var(--ease-out) backwards;
+  }
+  .shell .slash-menu {
+    animation: unfold 260ms var(--ease-out);
+  }
+  .shell .controls .send:enabled .lucide-arrow-up {
+    animation: engage 235ms var(--ease-out);
+  }
+  .shell .controls .stop svg,
+  .shell .controls .mode,
+  .shell .term-count {
+    animation: exchange var(--dur-short) var(--ease-out) backwards;
+  }
+  .shell .controls .stop svg {
+    animation-name: halt;
+  }
+  .shell .workspace .composer:has(#prompt:focus-visible) .controls > :is(.send, .stop):enabled:active {
+    transform: scale(0.94);
+  }
+  .shell .workspace .working {
+    animation: ink-up 205ms var(--ease-out) 115ms backwards;
+  }
+  .shell .history .user:first-child + .working {
+    animation-delay: 320ms;
+  }
+  .shell dialog:not([inert]) .results > button {
+    animation: ink-up var(--dur-short) var(--ease-out) 60ms backwards;
+  }
+  .shell dialog:not([inert]) .results > button:nth-child(3) {
+    animation-delay: 85ms;
+  }
+  .shell dialog:not([inert]) .results > button:nth-child(4) {
+    animation-delay: 110ms;
+  }
+  .shell dialog .results:has(> button:nth-child(5)),
+  .shell dialog:has(.search input:not(:placeholder-shown)) .results {
+    --filtering: none;
+  }
+  .shell dialog:not([inert]) .results > button {
+    animation-name: var(--filtering, ink-up);
+  }
+  .shell .layout > aside .chosen svg,
+  .shell .term-tab.current svg:not(.spin) {
+    animation: engage var(--dur-short) var(--ease-out);
+  }
+  .shell .term-tab,
+  .shell .surface:not(.hidden) > .viewport {
+    animation: ink-right 250ms var(--ease-out);
+  }
+  .shell .term-tab .kill svg {
+    animation: none;
+  }
+  .shell.wizard section :is(h1, .subtitle, .options, .problem, .explanation, .destination) {
+    animation: ink-up 310ms var(--ease-out) backwards;
+  }
+  .shell.wizard section .options {
+    animation-delay: 60ms;
+  }
+  .shell.wizard .scopes .chosen i {
+    animation: engage var(--dur-short) var(--ease-out);
+  }
+  .shell .suggestions button:is(:hover, :focus-visible) svg {
+    transform: translateY(-1px) rotate(-8deg);
+  }
+  .shell
+    :is(.sidebar, .bottom)
+    button:is(:hover, :focus-visible)
+    > :is(.lucide-panel-left-close, .lucide-terminal, .lucide-square-terminal) {
+    transform: translateX(-2px);
+  }
+  .shell header button:is(:hover, :focus-visible) > .lucide-panel-left-open {
+    transform: translateX(2px);
+  }
+  .shell .brand button:active svg {
+    transform: translateX(-3px);
+  }
+  .shell .bottom button:is(:hover, :focus-visible) > .lucide-settings-2 {
+    transform: rotate(-12deg);
+  }
+  .shell .sidebar .folder.active:is(:hover, :focus-visible) .lucide-folder-open {
+    transform: translateY(-1px);
+  }
+  .shell .layout .cross:is(:hover, :focus-visible) > svg {
+    transform: rotate(90deg);
+  }
+}
+@keyframes ink-up {
+  from {
+    opacity: 0;
+    transform: translateY(9px);
+  }
+}
+@keyframes ink-right {
+  from {
+    opacity: 0.1;
+    transform: translateX(-9px);
+  }
+}
+@keyframes exchange {
+  from {
+    opacity: 0.1;
+    transform: translateY(6px);
+  }
+}
+@keyframes unfold {
+  from {
+    opacity: 0.12;
+    transform: translateY(6px) scale(0.964);
+  }
+}
+@keyframes lay-paper {
+  from {
+    opacity: 0.14;
+    transform: translateY(14px) scale(0.978);
+  }
+}
+@keyframes engage {
+  from {
+    opacity: 0.15;
+    transform: translateY(4px) scale(0.72);
+  }
+}
+@keyframes halt {
+  from {
+    opacity: 0.25;
+    transform: scale(0.65) rotate(-45deg);
+  }
+}

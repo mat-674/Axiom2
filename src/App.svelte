@@ -32,24 +32,40 @@
   } from '@lucide/svelte';
   import { ws } from './lib/workspace.svelte.ts';
   import { applyFonts } from './lib/typography.svelte.ts';
+  import { foldAway, moveDock, railChange, selection, settleInterface, sweep } from './lib/motion.ts';
   import { panel, toggleTerminal, resetTerminal } from './lib/terminal.svelte.ts';
   import { basename } from './lib/types.ts';
   import Settings from './components/Settings.svelte';
+  import { dialogs } from './components/Modal.svelte';
   import SidebarRow from './components/SidebarRow.svelte';
   import Question from './components/Question.svelte';
   import Composer from './components/Composer.svelte';
   import Signature from './components/Signature.svelte';
+  import Universe from './components/Universe.svelte';
   import Thread from './components/Thread.svelte';
   import TokenUsage from './components/TokenUsage.svelte';
 
   let collapsed = $state(false);
+  let sliding = $state(false);
+  let shell: HTMLDivElement;
+  let lastRail = false;
+  $effect.pre(() => {
+    if (collapsed === lastRail) return;
+    const hide = (lastRail = collapsed);
+    sliding = true;
+    railChange(shell, hide, () => {
+      if (collapsed === hide) sliding = false;
+    });
+  });
   let light = $state(localStorage.getItem('theme') === 'light');
   let settings = $state<'providers' | 'general' | 'extensions' | 'mcp' | null>(null);
   let query = $state('');
   let showSearch = $state(false);
   let search = $state<HTMLInputElement>();
   let expanded = $state(true);
-  const empty = $derived(!ws.rows.length && !ws.streaming.length && !ws.running && !ws.sending);
+  // A prompt acknowledgement can precede agent_start. Leave the start page
+  // once, on an actual run or message, not on the transient RPC sending flag.
+  const empty = $derived(!ws.rows.length && !ws.streaming.length && !ws.running);
   const status = $derived(Object.values(ws.statuses).filter(Boolean).join(' · '));
   const current = $derived(ws.sessions.filter((s) => s.title.toLowerCase().includes(query.toLowerCase())));
   const shortcuts = [
@@ -65,9 +81,87 @@
     },
     { title: 'Найти ошибку', icon: Terminal, prompt: 'Помоги найти и исправить ошибку: ' },
   ];
+  // Follow the existing form between its two real positions. The DOM settles
+  // immediately; no copy of the input, cursor, or draft is drawn in transit.
+  let dock = $state<HTMLDivElement>();
+  let last: { form: HTMLElement; empty: boolean } | undefined;
+  $effect.pre(() => {
+    const form = dock?.querySelector<HTMLElement>('.compose');
+    const prev = last;
+    last = form ? { form, empty } : undefined;
+    if (form && prev?.form === form && prev.empty !== empty) {
+      void moveDock(form, !empty).then((glide) => {
+        if (glide) glide.id = 'composer:travel';
+      });
+    }
+  });
+  $effect(() => {
+    if (!ws.switching) return;
+    return () => {
+      void tick().then(() => {
+        if (document.activeElement === document.body && !ws.switching) {
+          dock?.querySelector('textarea')?.focus({ preventScroll: true });
+        }
+      });
+    };
+  });
+  let changingLight: ViewTransition | undefined;
+  let requestedLight: boolean | undefined;
+  let themeSwitch: HTMLButtonElement;
+  // Named View Transition layers are not hit-tested until their snapshots
+  // retire. A second press on the switch must still reach that same control.
+  function interruptLight(event: PointerEvent) {
+    if (
+      !changingLight ||
+      event.target !== shell ||
+      event.button ||
+      !event.isPrimary ||
+      themeSwitch.closest('[inert]')
+    )
+      return;
+    const box = themeSwitch.getBoundingClientRect();
+    if (
+      event.clientX >= box.left &&
+      event.clientX <= box.right &&
+      event.clientY >= box.top &&
+      event.clientY <= box.bottom
+    ) {
+      event.preventDefault();
+      themeSwitch.focus({ preventScroll: true });
+      themeSwitch.click();
+    } else changingLight.skipTransition();
+  }
   function toggleTheme() {
-    light = !light;
-    localStorage.setItem('theme', light ? 'light' : 'dark');
+    // Multiple clicks can arrive before Chrome takes the first snapshot.
+    // Keep the latest intent, never enqueue a second sweep over the first.
+    requestedLight = !(requestedLight ?? light);
+    const switchMode = () => {
+      if (requestedLight === undefined) return;
+      light = requestedLight;
+      requestedLight = undefined;
+      localStorage.setItem('theme', light ? 'light' : 'dark');
+      return tick();
+    };
+    if (
+      changingLight ||
+      !document.startViewTransition ||
+      matchMedia('(prefers-reduced-motion: reduce)').matches
+    ) {
+      changingLight?.skipTransition();
+      void switchMode();
+      return;
+    }
+    // The old view freezes while the new one stays live. Land any moving
+    // panels first so the two sides of the ridge agree on their position.
+    settleInterface();
+    const change = (changingLight = document.startViewTransition(switchMode));
+    // Skipping a pending capture rejects ready even though the state commits.
+    void change.ready.catch((error) => {
+      if (error.name !== 'AbortError') throw error;
+    });
+    void change.finished.finally(() => {
+      if (changingLight === change) changingLight = undefined;
+    });
   }
   const providers = () => (settings = 'providers');
   async function newChat() {
@@ -88,7 +182,7 @@
     search?.focus();
   }
   function keydown(event: KeyboardEvent) {
-    if (event.defaultPrevented || document.querySelector('dialog[open]')) return;
+    if (event.defaultPrevented || document.querySelector('dialog[open]:not([inert])')) return;
     if (event.ctrlKey && event.code === 'Backquote' && !event.altKey) {
       event.preventDefault();
       if (!event.repeat) toggleTerminal();
@@ -141,6 +235,7 @@
 
 <svelte:window
   onkeydown={keydown}
+  onpointerdown={interruptLight}
   ondragover={(event) => {
     if (event.dataTransfer?.types.includes('Files')) event.preventDefault();
   }}
@@ -148,9 +243,14 @@
     if (event.dataTransfer?.types.includes('Files')) event.preventDefault();
   }}
 />
-<div class="shell" class:light>
-  {#if !collapsed}
-    <aside class="sidebar">
+<div class="shell" class:light class:collapsed class:sliding bind:this={shell}>
+  <Universe
+    {light}
+    reading={!empty && !!ws.cwd}
+    covered={dialogs.size > 0 || (panel.visible && panel.maximized)}
+  />
+  {#if !collapsed || sliding}
+    <aside class="sidebar" inert={collapsed}>
       <div class="brand">
         <img src="/axiom.svg" width="27" height="27" alt="" /><span>Axiom<sup>2</sup></span>
         <div class="grow"></div>
@@ -163,7 +263,7 @@
           <PanelLeftClose size={17} />
         </button>
       </div>
-      <nav>
+      <nav use:sweep>
         <button class="new" disabled={ws.busy} onclick={newChat}>
           <SquarePen size={16} /> Новый чат <kbd>Ctrl N</kbd>
         </button>
@@ -218,7 +318,7 @@
             /><span class="ellipsis">{basename(ws.cwd)}</span>
           </SidebarRow>
           {#if expanded}
-            <div class="tree">
+            <div class="tree" use:selection={ws.file}>
               {#if !query && !ws.sessions.some((s) => s.file === ws.file)}
                 {#if ws.rows.length || ws.running || ws.sending}
                   <div class="current chat ellipsis">{ws.title}</div>
@@ -255,7 +355,7 @@
           </div>
         {/if}
       </div>
-      <nav class="bottom">
+      <nav class="bottom" use:sweep>
         <button
           class:terminalActive={panel.visible}
           aria-pressed={panel.visible}
@@ -290,7 +390,7 @@
       {#if ws.cwd}
         <button class="crumb" title={ws.cwd} disabled={ws.busy} onclick={() => ws.chooseFolder()}>
           <Folder size={15} /><span class="ellipsis">{basename(ws.cwd)}</span>
-        </button><ChevronRight size={13} /><span class="ellipsis title">{ws.title}</span>
+        </button><ChevronRight size={13} />{#key ws.title}<span class="ellipsis title">{ws.title}</span>{/key}
       {:else}<span class="title">Рабочая область</span>{/if}
       <div class="grow"></div>
       {#if collapsed}<button
@@ -326,7 +426,13 @@
               ? 'Системный Pi'
               : 'Встроенный Pi'}
       </button>
-      <button class="icon" title="Переключить тему" aria-label="Переключить тему" onclick={toggleTheme}>
+      <button
+        bind:this={themeSwitch}
+        class="icon"
+        title="Переключить тему"
+        aria-label="Переключить тему"
+        onclick={toggleTheme}
+      >
         {#if light}<Sun size={16} />{:else}<Moon size={16} />{/if}
       </button>
       {#if collapsed}<button
@@ -338,7 +444,11 @@
           <Menu size={17} />
         </button>{/if}
     </header>
-    <div class="workspace" class:covered={panel.visible && panel.maximized}>
+    <div
+      class="workspace"
+      class:covered={panel.visible && panel.maximized}
+      inert={panel.visible && panel.maximized}
+    >
       {#if ws.error}
         <div class="banner problem">
           <CircleAlert size={16} /><span class="grow">{ws.error}</span>
@@ -371,7 +481,7 @@
         <div class="footnote">
           Pi может изменять файлы и выполнять команды. Открывайте только доверенные проекты.
         </div>
-      {:else if ws.connecting || !ws.ready}
+      {:else if !ws.switching && (ws.connecting || !ws.ready)}
         <section class="intro">
           {#if ws.connecting}<LoaderCircle class="spin" size={26} />
             <p>Загружаем проект…</p>
@@ -381,17 +491,17 @@
             </button>{/if}
         </section>
       {:else}
-        <section class="conversation" class:empty>
+        <section class="conversation" class:empty inert={ws.switching}>
           {#if empty}
             <Signature />
-            <h1>Над чем поработаем?</h1>
+            <h1 out:foldAway>Над чем поработаем?</h1>
           {:else}
             {#key ws.file}<Thread />{/key}
           {/if}
-          <div class="dock measure">
+          <div class="dock measure" bind:this={dock}>
             <Composer {providers} />
             {#if empty}
-              <div class="suggestions">
+              <div class="suggestions" out:foldAway>
                 {#each shortcuts as item}
                   <button
                     onclick={() => {
@@ -428,7 +538,12 @@
       {/await}
     {/if}
   </main>
-  {#if settings}<Settings initial={settings} close={() => (settings = null)} {light} {toggleTheme} />{/if}
+  {#if settings}{#key settings}<Settings
+        initial={settings}
+        close={() => (settings = null)}
+        {light}
+        {toggleTheme}
+      />{/key}{/if}
   {#if ws.dialogs.length}{#key ws.dialogs[0].id}<Question question={ws.dialogs[0]} />{/key}{/if}
   {#if ws.toast && !settings}<div class="toast" role="status">{ws.toast}</div>{/if}
 </div>

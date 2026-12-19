@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
+  import { pageTurn, selection } from '../lib/motion.ts';
   import { version } from '../../package.json';
   import { invoke } from '@tauri-apps/api/core';
   import { confirm } from '@tauri-apps/plugin-dialog';
@@ -34,8 +35,8 @@
     light,
     toggleTheme,
   }: { initial: Section | 'mcp'; close: () => void; light: boolean; toggleTheme: () => void } = $props();
-  let section = $state<Section>('providers');
-  let mcp = $state(false);
+  let section = $state<Section>(untrack(() => (initial === 'mcp' ? 'extensions' : initial)));
+  let mcp = $state(untrack(() => initial === 'mcp'));
   let editor = $state.raw<Provider>();
   let error = $state('');
   const sections = [
@@ -92,7 +93,7 @@
 
 <Modal label="Настройки Axiom2" large close={hide}>
   <div class="layout">
-    <aside>
+    <aside use:selection={section}>
       <h3>Настройки</h3>
       {#each sections as item}
         <button class:chosen={item.id === section} disabled={editing} onclick={() => navigate(item.id)}>
@@ -108,7 +109,11 @@
     {#if editor}
       <ProviderEditor original={editor} back={() => (editor = undefined)} changed={refresh} />
     {:else}
-      <div class="body">
+      <div
+        class="body"
+        use:pageTurn={2 * sections.findIndex((s) => s.id === section) +
+          Number(section === 'extensions' && mcp)}
+      >
         <h2>{sections.find((s) => s.id === section)?.title}</h2>
         {#if error}<p class="problem" role="alert">{error}</p>{/if}
         {#if ws.busy && !editing}<p class="hint">Изменения будут доступны, когда Pi закончит работу.</p>{/if}
@@ -163,8 +168,8 @@
                 </button>
               </div>
               <div class="caption">
-                {apis[p.api]} <span>·</span> Моделей: {p.models.length} <span>·</span>
-                {p.hasKey ? 'Ключ сохранён' : 'Без ключа'}
+                <span>{apis[p.api]}</span><span>Моделей: {p.models.length}</span>
+                <span>{p.hasKey ? 'Ключ сохранён' : 'Без ключа'}</span>
               </div>
             </div>
           {:else}
@@ -187,7 +192,7 @@
             <p class="hint">Эти подключения настраиваются самим Pi или его расширениями.</p>
           {/if}
         {:else if section === 'extensions'}
-          <div class="tabs" role="group" aria-label="Раздел расширений">
+          <div class="tabs" role="group" aria-label="Раздел расширений" use:selection={mcp}>
             <button disabled={editing} aria-pressed={!mcp} onclick={() => (mcp = false)}>
               Пакеты и скиллы
             </button>
@@ -222,15 +227,21 @@
     border: 1px solid var(--line);
     padding: 3px;
     gap: 3px;
-    border-radius: 11px;
+    border-radius: var(--radius-panel);
     margin-bottom: 17px;
+  }
+  .tabs button,
+  .body > .primary {
+    white-space: nowrap;
   }
   .tabs button {
     color: var(--sub);
     padding: 7px 14px;
   }
+  .tabs button:hover {
+    color: var(--fg);
+  }
   .tabs button[aria-pressed='true'] {
-    background: var(--tint);
     color: var(--accent);
   }
   .layout {
@@ -242,34 +253,48 @@
   aside {
     width: 195px;
     flex-shrink: 0;
-    background: var(--side);
-    border-right: 1px solid var(--line);
+    color: var(--rail-ink);
+    background: var(--plate);
+    border-right: 1px solid var(--rail-edge);
     display: flex;
     flex-direction: column;
     gap: 4px;
     padding: 27px 12px 18px;
   }
   aside h3 {
-    font: 520 14px/1.4 var(--display);
-    letter-spacing: -0.025em;
+    font: 580 14px/1.4 var(--display);
+    letter-spacing: -0.04em;
     margin: 0 12px 15px;
   }
   aside small {
     margin: auto 12px 0;
+    color: var(--rail-muted);
   }
   aside button {
     padding: 10px 12px;
     justify-content: flex-start;
-    color: var(--sub);
+    color: var(--rail-sub);
     font-weight: 500;
     gap: 10px;
   }
   aside button:hover {
-    background: var(--hover);
+    background: var(--rail-hover);
   }
-  .chosen {
-    color: var(--accent);
-    background: var(--tint);
+  aside button:focus-visible {
+    outline: 2px solid var(--rail-accent);
+    outline-offset: -2px;
+  }
+  aside .chosen,
+  aside .chosen:hover {
+    color: var(--rail-on-control);
+    background: var(--rail-control);
+    font-weight: 580;
+  }
+  aside .chosen:focus-visible {
+    outline-offset: 2px;
+  }
+  aside .chosen :global(svg) {
+    color: var(--rail-on-control);
   }
   .cross {
     position: absolute;
@@ -298,18 +323,16 @@
   .card {
     padding: 16px;
     border: 1px solid var(--line);
-    border-radius: 13px;
+    border-radius: var(--radius-panel);
     margin-top: 12px;
-    background: var(--input);
+    background: var(--raised);
   }
   .badge {
     display: grid;
     place-items: center;
     min-width: 36px;
     height: 36px;
-    background: var(--tint);
-    border-radius: 11px;
-    color: var(--accent);
+    color: var(--sub);
   }
   .line {
     display: flex;
@@ -329,6 +352,10 @@
     gap: 8px;
     font-size: 12px;
   }
+  .caption span + span {
+    border-inline-start: 1px solid var(--edge);
+    padding-inline-start: 8px;
+  }
   .card small {
     display: block;
     margin-top: 3px;
@@ -339,7 +366,7 @@
     margin-top: 16px;
     border: 1px dashed var(--edge);
     padding: 28px 20px 20px;
-    border-radius: 13px;
+    border-radius: var(--radius-panel);
   }
   .empty h3 {
     margin-top: 10px;

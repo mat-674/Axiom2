@@ -12,7 +12,8 @@
   import { markdown, markdownBlocks } from '../lib/markdown.ts';
   import { promptText, type Row } from '../lib/messages.ts';
   import { splitFiles } from '../lib/attachments.ts';
-  let { row, live = false }: { row: Row; live?: boolean } = $props();
+  import { expandTool, revealRow, windUp } from '../lib/motion.ts';
+  let { row, live = false, fresh = false }: { row: Row; live?: boolean; fresh?: boolean } = $props();
   let expanded = $state(false);
   let copied = $state(false);
   let copyError = $state(false);
@@ -64,12 +65,12 @@
     </div>
   </div>
 {:else if row.kind === 'thinking'}
-  <div class="answer reasoning" role="group" aria-label="Размышления">
+  <div class="answer reasoning" role="group" aria-label="Размышления" use:revealRow={live}>
     <Brain size={17} />
     <div class="message md">{@render formatted()}</div>
   </div>
 {:else if row.kind === 'assistant'}
-  <div class="answer">
+  <div class="answer" use:revealRow={live}>
     <img src="/axiom.svg" alt="Axiom2" width="19" height="19" />
     <div class="message">
       <div class="md" class:partial={live}>{@render formatted()}</div>
@@ -77,8 +78,15 @@
     </div>
   </div>
 {:else if row.tool}
-  <div class="fold" class:failed={row.tool.state === 'failed'}>
-    <button class="fold-head" aria-expanded={expanded} onclick={() => (expanded = !expanded)}>
+  <div class="fold" class:failed={row.tool.state === 'failed'} use:revealRow={fresh}>
+    <button
+      class="fold-head"
+      aria-expanded={expanded}
+      onclick={(event) => {
+        void expandTool(event.currentTarget);
+        expanded = !expanded;
+      }}
+    >
       {#if row.tool.state === 'running'}<LoaderCircle class="spin" size={14} />
       {:else if row.tool.state === 'failed'}<CircleAlert size={14} />
       {:else}<SquareTerminal size={15} />{/if}
@@ -87,16 +95,18 @@
       <ChevronRight class={expanded ? 'rotate' : ''} size={13} />
     </button>
     {#if expanded}
-      <div class="output">
-        {#if args}<pre class="args">{JSON.stringify(args, null, 2).slice(0, limit)}</pre>{/if}
-        {#if row.text}<pre>{row.text.slice(0, limit)}</pre>
-          {@render copyButton()}{/if}
-        {#if row.text.length > limit || (args && JSON.stringify(args, null, 2).length > limit)}<button
-            class="link"
-            onclick={() => (limit += 48000)}
-          >
-            Показать ещё
-          </button>{/if}
+      <div class="disclosure">
+        <div class="output" transition:windUp>
+          {#if args}<pre class="args">{JSON.stringify(args, null, 2).slice(0, limit)}</pre>{/if}
+          {#if row.text}<pre>{row.text.slice(0, limit)}</pre>
+            {@render copyButton()}{/if}
+          {#if row.text.length > limit || (args && JSON.stringify(args, null, 2).length > limit)}<button
+              class="link"
+              onclick={() => (limit += 48000)}
+            >
+              Показать ещё
+            </button>{/if}
+        </div>
       </div>
     {:else if row.tool.state === 'running' && row.text}
       <div class="progress">{row.text.trimEnd().slice(-320).split('\n').slice(-3).join('\n')}</div>
@@ -123,8 +133,10 @@
     user-select: text;
   }
   .user > div {
+    position: relative;
     background: var(--bubble);
-    border-radius: 16px 16px 5px 16px;
+    box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--bar-cold) 19%, transparent);
+    border-radius: var(--radius-panel) var(--radius-panel) var(--radius-sm) var(--radius-panel);
     max-width: 84%;
     padding: 12px 17px;
     line-height: 1.55;
@@ -163,7 +175,7 @@
   .images img {
     max-width: min(100%, 220px);
     max-height: 160px;
-    border-radius: 8px;
+    border-radius: var(--radius-control);
     object-fit: contain;
   }
   .copy {
@@ -177,6 +189,13 @@
   .output:hover .copy {
     opacity: 1;
   }
+  .copy :global(.lucide-check) {
+    color: var(--green);
+    animation: settle var(--dur-short) var(--ease-out);
+  }
+  .copy :global(.lucide-circle-alert) {
+    color: var(--danger);
+  }
   .answer {
     display: flex;
     gap: 13px;
@@ -184,6 +203,8 @@
   }
   .answer img {
     margin-top: 3px;
+    object-fit: contain;
+    transform: scale(1.12);
   }
   .message {
     flex: 1;
@@ -201,6 +222,7 @@
     border-radius: 1px;
   }
   .fold {
+    position: relative;
     margin-left: 24px;
     color: var(--sub);
   }
@@ -210,7 +232,7 @@
   }
   .reasoning :global(.lucide-brain) {
     margin-top: 2px;
-    color: var(--muted);
+    color: var(--bar-mid);
   }
   .reasoning .message {
     font-size: calc(var(--chat-size) - 1px);
@@ -243,16 +265,35 @@
     color: var(--muted);
     max-width: 55ch;
   }
+  .fold-head[aria-expanded='true'] {
+    background: var(--hover);
+    color: var(--fg);
+  }
+  .fold-head :global(.lucide-square-terminal) {
+    color: var(--bar-cold);
+  }
+  .fold-head :global(.lucide-chevron-right) {
+    transition: transform var(--dur-short) var(--ease-out);
+  }
   .fold-head :global(.rotate) {
     transform: rotate(90deg);
   }
   .failed {
     color: var(--danger);
   }
+  .disclosure {
+    overflow: clip;
+  }
+  .disclosure:has(:global([inert])) {
+    position: absolute;
+    inset: auto 0 auto;
+    pointer-events: none;
+  }
   .output {
+    transform-origin: top left;
     background: var(--input);
     border: 1px solid var(--line);
-    border-radius: 12px;
+    border-radius: var(--radius-panel);
     max-height: 360px;
     overflow: auto;
     margin: 4px 8px 8px;
@@ -288,15 +329,21 @@
     margin: 0 0 0.85em;
   }
   .md :global(pre) {
-    background: var(--input);
-    border: 1px solid var(--line);
-    border-radius: 12px;
+    color: var(--code);
+    background: var(--side);
+    border: 1px solid var(--edge);
+    box-shadow: inset 2px 0 var(--bar-cold);
+    border-radius: var(--radius-control) var(--radius-panel) var(--radius-panel) var(--radius-control);
     padding: 15px;
     overflow-x: auto;
     font: 400 var(--mono-size)/1.65 var(--mono);
   }
+  .md :global(pre code) {
+    font: inherit;
+  }
   .md :global(:not(pre) > code) {
-    background: var(--hover);
+    color: var(--bar-cold);
+    background: var(--side);
     padding: 2px 4px;
     border-radius: 4px;
     font-size: var(--mono-size);
@@ -308,6 +355,7 @@
   .md :global(h1),
   .md :global(h2),
   .md :global(h3) {
+    text-wrap: balance;
     line-height: 1.4;
     margin: 1.1em 0 0.55em;
     font-family: var(--display);
@@ -330,7 +378,7 @@
   .md :global(blockquote) {
     margin: 12px 0;
     padding-left: 14px;
-    border-left: 3px solid var(--accent);
+    border-left: 2px solid var(--field-edge);
     color: var(--sub);
   }
   .md :global(table) {
@@ -345,6 +393,10 @@
     border: 1px solid var(--edge);
     text-align: left;
     padding: 6px 12px;
+  }
+  .md :global(th) {
+    background: var(--side);
+    font-weight: 570;
   }
   .md :global(.ref) {
     display: inline;

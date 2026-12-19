@@ -19,8 +19,7 @@
       ws.answer(question.id, question.method === 'confirm' ? { confirmed: true } : { value });
     }}
   >
-    <small>ЗАПРОС РАСШИРЕНИЯ</small>
-    <h2>{question.title || 'Pi'}</h2>
+    <h2><small>Запрос расширения</small>{question.title || 'Pi'}</h2>
     {#if question.message}<p>{question.message}</p>{/if}
     {#if question.method === 'select'}
       {#each question.options ?? [] as option}
@@ -48,6 +47,15 @@
     gap: 12px;
     padding: 24px;
     overflow-wrap: anywhere;
+  }
+  h2 small {
+    display: block;
+    font: 500 1rem/1.3 var(--ui);
+    letter-spacing: normal;
+    margin-bottom: 12px;
+  }
+  .question > button {
+    white-space: normal;
   }
   p {
     white-space: pre-wrap;

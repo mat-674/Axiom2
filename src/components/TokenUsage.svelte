@@ -6,6 +6,7 @@
   let { usage, stats }: { usage: Transcript['usage']; stats: Stats } = $props();
   const context = $derived(stats.contextUsage);
   const number = (n?: number | null) => n?.toLocaleString('ru') ?? '—';
+  const total = (label: string, value: number) => `${label} · ${number(value)} ток.`;
   function breakdown(tokens: TokenCounts, cost?: number) {
     return [
       `Вход без кэша: ${number(tokens.input)}`,
@@ -22,7 +23,7 @@
 <div class="tokens">
   {#if usage}
     <span class="total" title={breakdown(usage, usage.cost?.total)}>
-      {usage.live ? 'Сейчас' : 'Запрос'} · {number(usage.totalTokens)} ток.
+      {total(usage.live ? 'Сейчас' : 'Запрос', usage.totalTokens)}
     </span>
     <span title="Вход без кэша">Вход {number(usage.input)}</span>
     <span>
@@ -35,7 +36,7 @@
   {/if}
   {#if stats.tokens?.total}
     <span class="total" title={breakdown(stats.tokens, stats.cost)}>
-      За чат · {number(stats.tokens.total)} ток.
+      {total('За чат', stats.tokens.total)}
     </span>
     {#if stats.cost && stats.cost > 0}<span title="Оценка Pi по тарифу модели">
         ${stats.cost.toFixed(4)}
@@ -59,7 +60,7 @@
     user-select: text;
   }
   .total {
-    color: var(--sub);
+    color: var(--fg);
     font-weight: 500;
   }
   .context {

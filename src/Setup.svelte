@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { selection } from './lib/motion.ts';
   import { invoke } from '@tauri-apps/api/core';
   import { displayVersion } from './lib/types.ts';
   import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -19,6 +20,7 @@
     X,
   } from '@lucide/svelte';
   import Signature from './components/Signature.svelte';
+  import Universe from './components/Universe.svelte';
 
   type Copy = {
     machine: boolean;
@@ -127,6 +129,7 @@
   }}
 />
 <div class="shell wizard">
+  <Universe setup />
   <header data-tauri-drag-region>
     <span><Monitor size={14} /> Windows x64</span>
     <button class="icon" aria-label="Свернуть" onclick={() => win.minimize()}><Minus size={17} /></button>
@@ -140,14 +143,13 @@
       <h1>{selected ? 'Axiom' : 'Установка Axiom'}<sup>2</sup>{selected ? ' уже установлен' : ''}</h1>
       {#if info}
         <p class="subtitle">
-          {#if selected}Версия {displayVersion(selected.version) || 'неизвестна'} · {machine
-              ? 'Для всех пользователей'
-              : 'Только для меня'}
-          {:else}Версия {displayVersion(info.version)} <span>·</span> Встроенный Pi{/if}
+          {#if selected}Версия {displayVersion(selected.version) || 'неизвестна'} <span>/</span>
+            {machine ? 'Для всех пользователей' : 'Только для меня'}
+          {:else}Версия {displayVersion(info.version)} <span>/</span> Встроенный Pi{/if}
         </p>
         <div class="options">
           {#if !selected || info.copies.length === 2}
-            <div class="scopes" role="group" aria-label="Для кого установить">
+            <div class="scopes" role="group" aria-label="Для кого установить" use:selection={machine}>
               {#each [false, true] as all}
                 <button
                   class:chosen={machine === all}
@@ -204,7 +206,7 @@
           {:else if !blocked}
             <small class="hint">
               <HardDrive size={14} />Нужно {info.sizeMb} МБ
-              {#if free != null}<span>·</span>Свободно {(free / 1024).toLocaleString('ru-RU', {
+              {#if free != null}<span>/</span>Свободно {(free / 1024).toLocaleString('ru-RU', {
                   maximumFractionDigits: 1,
                 })} ГБ{/if}
             </small>
@@ -280,14 +282,13 @@
 
 <style>
   :global(:root) {
-    --ui: 'IBM Plex Sans Variable', 'Segoe UI', sans-serif;
-    --display: 'Unbounded Variable', var(--ui);
     --ui-size: 14px;
     --display-size: 23px;
   }
   .wizard {
     flex-direction: column;
-    border: 1px solid var(--line);
+    border: 1px solid var(--edge);
+    border-top-color: var(--plate-edge);
   }
   header,
   header span,
@@ -325,34 +326,11 @@
     margin: 8px -38px 0;
     height: 74px;
   }
-  .hero :global(.signature) {
-    height: 74px;
-    --glow: #897bff1d;
-  }
-  .hero :global(.signature::before) {
-    inset: -8px 0 -8px;
-  }
-  .hero :global(.signature svg) {
-    height: 86px;
-    top: -6px;
-  }
-  .hero :global(.signature img) {
-    width: 54px;
-    height: 54px;
-  }
   .large {
     padding-top: 60px;
   }
   .large .hero {
     margin-bottom: 20px;
-  }
-  .large .hero :global(.signature img) {
-    width: 74px;
-    height: 74px;
-  }
-  .large .hero :global(.signature svg) {
-    height: 146px;
-    top: -35px;
   }
   h1,
   .subtitle,
@@ -381,14 +359,14 @@
   }
   .scopes {
     display: grid;
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 12px;
   }
   .scopes button,
   .notice {
     border: 1px solid var(--line);
     background: var(--side);
-    border-radius: 12px;
+    border-radius: var(--radius-panel);
     padding: 14px;
   }
   .scopes button {
@@ -396,6 +374,7 @@
     gap: 12px;
     text-align: left;
     font-weight: 560;
+    white-space: normal;
   }
   .scopes button:hover {
     border-color: var(--edge);
@@ -418,14 +397,15 @@
     border: 1px solid var(--muted);
   }
   .scopes .chosen {
-    background: var(--tint);
-    border-color: var(--accent);
+    border-color: var(--tint-edge);
   }
   .chosen :global(svg) {
     color: var(--accent);
   }
   .chosen i {
-    border: 4px solid var(--accent);
+    border-color: var(--accent);
+    box-shadow: inset 0 0 0 3px var(--accent);
+    animation: appear var(--dur-micro) var(--ease-out);
   }
   .notice {
     font-size: 13.5px;
@@ -505,7 +485,7 @@
     width: 40%;
     background: var(--accent);
     border-radius: inherit;
-    animation: move 1.3s ease-in-out infinite alternate;
+    animation: move 1.3s var(--ease-in-out) infinite alternate;
   }
   @keyframes move {
     to {
@@ -515,6 +495,7 @@
   footer {
     justify-content: end;
     border-top: 1px solid var(--line);
+    background: var(--side);
     padding: 0 36px;
     flex: 0 0 76px;
   }
@@ -531,6 +512,10 @@
     color: var(--danger);
   }
   .destructive {
-    background: var(--danger);
+    background: var(--danger-fill);
+    color: var(--danger-ink);
+  }
+  .destructive:hover {
+    background: color-mix(in oklab, var(--danger-fill), var(--color-accent-ink) 8%);
   }
 </style>

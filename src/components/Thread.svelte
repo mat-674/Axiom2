@@ -4,6 +4,7 @@
   import { ArrowDown, LoaderCircle } from '@lucide/svelte';
   import { ws } from '../lib/workspace.svelte.ts';
   import Message from './Message.svelte';
+  import { readThread, putAway } from '../lib/motion.ts';
   let scroll: HTMLDivElement;
   let follow = $state(true);
   let height = $state(0);
@@ -38,7 +39,11 @@
   });
 </script>
 
-<div class="thread">
+<div
+  class="thread"
+  use:readThread={ws.running || ws.sending}
+  out:putAway|global={() => (ws.ready || ws.switching) && !ws.rows.length && !ws.sending && !ws.running}
+>
   <div
     class="history"
     bind:this={scroll}
@@ -49,7 +54,10 @@
       {#if ws.rows.length > limit}<button class="secondary previous" onclick={older}>
           Ранее · ещё {Math.min(80, ws.rows.length - limit)}
         </button>{/if}
-      {#each ws.rows.slice(-limit) as row (row)}<Message {row} />{/each}
+      {#each ws.rows.slice(-limit) as row (row.tool?.id ?? row)}<Message
+          {row}
+          fresh={ws.running && row.kind === 'tool'}
+        />{/each}
       {#each ws.streaming as row}<Message {row} live />{/each}
       {#if (ws.running || ws.sending) && !ws.streaming.length}<div class="working">
           <LoaderCircle class="spin" size={14} />{ws.phase || 'Отправка'}
@@ -86,7 +94,7 @@
     display: flex;
     gap: 9px;
     align-items: center;
-    color: var(--muted);
+    color: var(--accent);
     font-size: 12px;
     margin: 16px 0 6px 32px;
   }
@@ -96,7 +104,9 @@
     left: 50%;
     border: 1px solid var(--edge);
     border-radius: 50%;
-    box-shadow: 0 4px 12px #0001;
+    box-shadow: var(--shadow-popover);
+    background: var(--raised);
+    animation: lift var(--dur-short) var(--ease-out);
     width: 33px;
     padding: 0;
     z-index: 3;
