@@ -21,6 +21,7 @@ import assert from 'node:assert/strict';
 import { setupMcp, httpMcp, checkMcp, checkCodeGraph } from './mcp.mjs';
 import { testTerminal, leaveTerminal } from './terminal.mjs';
 import { checkHistory } from './history.mjs';
+import { parallelFixture } from './parallel.mjs';
 
 const exe = resolve('src-tauri/target/release/axiom2.exe');
 if (!existsSync(exe)) throw Error('Run pnpm build or pnpm installer first');
@@ -73,6 +74,7 @@ const model = 'axiom-desktop-test';
 const runtime = process.argv.includes('--bundled') ? 'bundled' : 'system';
 const screenshot = (name) => resolve(`.tmp/${name}.png`);
 const server = createServer();
+const parallel = parallelFixture();
 let turns = 0,
   redirects = 0;
 server.on('request', async (req, res) => {
@@ -107,6 +109,7 @@ server.on('request', async (req, res) => {
     res.writeHead(400).end();
     return;
   }
+  if (parallel.respond(input, res)) return;
   turns++;
   if (turns === 1) {
     if (input.reasoning_effort !== 'deep') issues.push(`Wrong effort: ${input.reasoning_effort}`);
@@ -459,14 +462,12 @@ try {
   await button('Закрыть настройки').click();
   await text('Pi подключён').waitFor();
   await page.locator('.md strong').filter({ hasText: 'проверен' }).waitFor();
+  // A new chat no longer clears the previous session. The extension's veto
+  // is exercised on actual deletion by checkHistory, not on navigation.
   await page.locator('button.new').click();
-  if (existsSync(demo)) {
-    await button('Отмена').click();
-    await page.locator('.md strong').filter({ hasText: 'проверен' }).waitFor();
-    await page.locator('button.new').click();
-    await button('Подтвердить').click();
-  }
   await text('Над чем поработаем?').waitFor();
+  await text('Pi подключён').waitFor();
+  assert.equal(await page.getByRole('dialog').count(), 0);
   await page.locator('button.chat').filter({ hasText: 'Прочитай sample.txt' }).click();
   await page.locator('.md strong').filter({ hasText: 'проверен' }).waitFor();
   await thinking.locator('strong').filter({ hasText: 'Сверяю имя файла' }).waitFor();
@@ -545,6 +546,7 @@ try {
   assert.equal(readFileSync(join(terminal, 'settings.json'), 'utf8'), terminalSettings);
   assert.equal(readFileSync(join(terminal, 'mcp.json'), 'utf8'), terminalMcp);
   assert.deepEqual(readdirSync(terminal).sort(), ['auth.json', 'mcp.json', 'settings.json']);
+  await parallel.check({ page, button, text, base, prompt, screenshot, model, extension: existsSync(demo) });
   await checkHistory({
     page,
     button,

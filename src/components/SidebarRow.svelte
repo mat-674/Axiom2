@@ -1,47 +1,61 @@
 <script lang="ts">
-  import { Ellipsis, FolderMinus, Trash2 } from '@lucide/svelte';
+  import {
+    Check,
+    CircleAlert,
+    Ellipsis,
+    FolderMinus,
+    LoaderCircle,
+    MessageCircleQuestion,
+    Trash2,
+  } from '@lucide/svelte';
   import type { Snippet } from 'svelte';
-  import { ws } from '../lib/workspace.svelte.ts';
-  import { basename, type Session } from '../lib/types.ts';
+  import { ws, type Entry, type Project } from '../lib/workspace.svelte.ts';
+  import { basename } from '../lib/types.ts';
   import Modal from './Modal.svelte';
 
-  // A path is a recent folder, a session is persisted by Pi, null is an unsent draft.
-  type Item = string | Session | null;
   let {
-    item,
+    path,
+    project,
+    entry,
     onclick,
     onremove,
     children,
   }: {
-    item: Item;
+    path: string;
+    project?: Project;
+    entry?: Entry;
     onclick: () => void;
     onremove?: () => void;
     children: Snippet;
   } = $props();
-  const folder = $derived(typeof item === 'string');
-  const active = $derived(typeof item === 'string' ? item === ws.cwd : !item || item.file === ws.file);
-  const title = $derived(typeof item === 'string' ? item : item?.title || 'Черновик');
-  const label = $derived(folder ? 'Убрать проект из списка' : item ? 'Удалить чат' : 'Удалить черновик');
-  const blocked = $derived(ws.busy || (folder ? ws.indexing === item : !ws.ready));
-  let pending = $state.raw<Item | undefined>();
-
+  const folder = $derived(!entry);
+  const active = $derived(entry ? entry.chat === ws.active : path === ws.cwd);
+  const title = $derived(entry?.title ?? path);
+  const label = $derived(
+    folder ? 'Убрать проект из списка' : entry?.session ? 'Удалить чат' : 'Удалить черновик',
+  );
+  const indicator = $derived(entry ? entry.chat?.indicator : !project?.expanded && project?.indicator);
+  const blocked = $derived(
+    ws.changing ||
+      (folder
+        ? project?.busy || ws.indexing === path
+        : !!project?.removing || entry?.chat?.busy || (!entry?.session && !entry?.chat?.blank)),
+  );
+  // Hold the exact revision the user saw, even when another chat finishes and refreshes the list.
+  let pending = $state.raw<Entry | string>();
   function open(event: Event) {
     event.preventDefault();
-    if (!blocked) pending = item;
+    if (!blocked) pending = entry ?? path;
   }
   function confirm() {
     const target = pending;
     pending = undefined;
-    if (blocked || target === undefined) return;
+    if (blocked || !target) return;
     if (typeof target === 'string') {
       onremove?.();
       void ws.removeProject(target);
-    } else if (target) {
-      void ws.deleteChat(target);
-    } else {
-      ws.draft = '';
-      ws.attachments = [];
-      document.getElementById('prompt')?.focus();
+    } else if (project) {
+      void ws.deleteChat(project, target);
     }
   }
 </script>
@@ -54,29 +68,52 @@
     class:current={!folder && active}
     {title}
     {onclick}
-    disabled={ws.busy && !(folder && active)}
+    disabled={ws.changing || !!(!entry?.chat && entry?.session && project?.removing === entry.session.file)}
     oncontextmenu={open}
     onkeydown={(e) => {
       if (e.key === 'Delete') open(e);
     }}
   >
     {@render children()}
+    {#if indicator}
+      <span
+        class="activity"
+        class:failed={indicator === 'error'}
+        class:done={indicator === 'done'}
+        data-state={indicator}
+        aria-hidden="true"
+        title={indicator === 'waiting'
+          ? 'Нужен ответ'
+          : indicator === 'running'
+            ? 'Pi работает'
+            : indicator === 'error'
+              ? 'Ошибка'
+              : 'Ответ готов'}
+      >
+        {#if indicator === 'waiting'}<MessageCircleQuestion size={15} />
+        {:else if indicator === 'running'}<LoaderCircle class="spin" size={13} />
+        {:else if indicator === 'error'}<CircleAlert size={14} />
+        {:else}<Check size={14} />{/if}
+      </span>
+    {/if}
   </button>
-  <button
-    class="more icon"
-    aria-haspopup="dialog"
-    aria-label={`${label}: ${folder ? basename(title) : title}`}
-    title={blocked
-      ? ws.indexing === item
-        ? 'Дождитесь окончания индексации'
-        : 'Дождитесь завершения работы Pi'
-      : label}
-    disabled={blocked}
-    onclick={open}
-    oncontextmenu={open}
-  >
-    <Ellipsis size={16} />
-  </button>
+  {#if folder || entry?.session || entry?.chat?.blank}
+    <button
+      class="more icon"
+      aria-haspopup="dialog"
+      aria-label={`${label}: ${folder ? basename(title) : title}`}
+      title={blocked
+        ? ws.indexing === path
+          ? 'Дождитесь окончания индексации'
+          : 'Дождитесь завершения работы Pi'
+        : label}
+      disabled={blocked}
+      onclick={open}
+      oncontextmenu={open}
+    >
+      <Ellipsis size={16} />
+    </button>
+  {/if}
 </div>
 
 {#if pending !== undefined}
@@ -86,12 +123,12 @@
       {#if typeof pending === 'string'}
         <div class="target">{pending}</div>
         <p>Папка на диске и история чатов сохранятся. Чтобы вернуть проект, откройте папку снова.</p>
-        {#if pending === ws.cwd && ws.hasDraft}<p class="warning">
-            Неотправленный черновик будет потерян.
-          </p>{/if}
-      {:else if pending}
+        {#if project?.hasDraft}<p class="warning">Неотправленный черновик будет потерян.</p>{/if}
+      {:else if pending.session}
         <div class="target">
-          {pending.title}<small>{ws.profileName} · {new Date(pending.modified).toLocaleString('ru')}</small>
+          {pending.title}<small>
+            {ws.profileName} · {new Date(pending.session.modified).toLocaleString('ru')}
+          </small>
         </div>
         <p>Сообщения, ветки и черновик этого чата будут удалены безвозвратно. Файлы проекта не изменятся.</p>
         {#if ws.profile === 'shared'}<p class="warning">Чат исчезнет и из истории терминального Pi.</p>{/if}
@@ -123,6 +160,16 @@
   }
   .sidebar-row > button:first-child {
     padding-right: 33px;
+  }
+  .activity {
+    display: inline-flex;
+    color: var(--rail-accent);
+  }
+  .activity.failed {
+    color: var(--danger);
+  }
+  .activity.done {
+    color: var(--green);
   }
   .more {
     position: absolute;
@@ -170,6 +217,8 @@
   .actions {
     margin-top: 5px;
     flex-wrap: wrap;
+    gap: 8px;
+    justify-content: flex-end;
   }
   .destructive {
     color: var(--danger-ink);

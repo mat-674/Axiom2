@@ -13,8 +13,20 @@
   import { promptText, type Row } from '../lib/messages.ts';
   import { splitFiles } from '../lib/attachments.ts';
   import { expandTool, revealRow, windUp } from '../lib/motion.ts';
-  let { row, live = false, fresh = false }: { row: Row; live?: boolean; fresh?: boolean } = $props();
-  let expanded = $state(false);
+  import type { SvelteSet } from 'svelte/reactivity';
+  let {
+    row,
+    live = false,
+    compact = false,
+    expanded,
+  }: {
+    row: Row;
+    live?: boolean;
+    compact?: boolean;
+    expanded?: SvelteSet<string>;
+  } = $props();
+  const key = $derived(`tool:${row.tool?.batch}:${row.tool?.id}`);
+  const open = $derived(expanded?.has(key) ?? false);
   let copied = $state(false);
   let copyError = $state(false);
   let limit = $state(24000);
@@ -65,7 +77,13 @@
     </div>
   </div>
 {:else if row.kind === 'thinking'}
-  <div class="answer reasoning" role="group" aria-label="Размышления" use:revealRow={live}>
+  <div
+    class="answer reasoning"
+    class:preview={compact}
+    role="group"
+    aria-label="Размышления"
+    use:revealRow={live}
+  >
     <Brain size={17} />
     <div class="message md">{@render formatted()}</div>
   </div>
@@ -78,13 +96,13 @@
     </div>
   </div>
 {:else if row.tool}
-  <div class="fold" class:failed={row.tool.state === 'failed'} use:revealRow={fresh}>
+  <div class="fold" class:failed={row.tool.state === 'failed'}>
     <button
       class="fold-head"
-      aria-expanded={expanded}
+      aria-expanded={open}
       onclick={(event) => {
         void expandTool(event.currentTarget);
-        expanded = !expanded;
+        if (expanded && !expanded.delete(key)) expanded.add(key);
       }}
     >
       {#if row.tool.state === 'running'}<LoaderCircle class="spin" size={14} />
@@ -92,9 +110,9 @@
       {:else}<SquareTerminal size={15} />{/if}
       <span>{row.tool.name}</span><code class="ellipsis">{summary}</code>
       {#if row.tool.duration !== undefined}<small>{(row.tool.duration / 1000).toFixed(2)} с</small>{/if}
-      <ChevronRight class={expanded ? 'rotate' : ''} size={13} />
+      <ChevronRight class={open ? 'rotate' : ''} size={13} />
     </button>
-    {#if expanded}
+    {#if open}
       <div class="disclosure">
         <div class="output" transition:windUp>
           {#if args}<pre class="args">{JSON.stringify(args, null, 2).slice(0, limit)}</pre>{/if}
@@ -108,8 +126,6 @@
             </button>{/if}
         </div>
       </div>
-    {:else if row.tool.state === 'running' && row.text}
-      <div class="progress">{row.text.trimEnd().slice(-320).split('\n').slice(-3).join('\n')}</div>
     {/if}
   </div>
 {:else}
@@ -238,15 +254,19 @@
     font-size: calc(var(--chat-size) - 1px);
     line-height: 1.55;
   }
-  .progress {
-    border-left: 2px solid var(--edge);
-    margin: 0 8px 10px 15px;
-    padding: 2px 0 2px 14px;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    user-select: text;
-    font: 400 12px/1.55 var(--chat);
-    color: var(--muted);
+  .reasoning.preview {
+    margin: 6px 0 2px;
+  }
+  .reasoning.preview .message {
+    display: -webkit-box;
+    line-clamp: 2;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    max-height: 3.1em;
+  }
+  .reasoning.preview .message :global(p) {
+    margin: 0;
   }
   .fold-head {
     color: inherit;

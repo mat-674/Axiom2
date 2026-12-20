@@ -60,6 +60,7 @@ fn main() {
         .on_page_load(|view, load| {
             if matches!(load.event(), tauri::webview::PageLoadEvent::Started) {
                 view.state::<terminal::Terminals>().close_all();
+                view.state::<pi::Engine>().reset();
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -81,6 +82,7 @@ fn main() {
             runtime::rollback_pi,
             pi::start_pi,
             pi::stop_pi,
+            pi::stop_all_pi,
             pi::send_pi,
             pi::packages,
             package_source::parse_package,

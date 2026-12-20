@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Rpc, type Wire } from '../src/lib/rpc.ts';
 import { promptText, Transcript } from '../src/lib/messages.ts';
+import { batchLabel, timeline } from '../src/lib/activity.ts';
 import { markdown, markdownBlocks } from '../src/lib/markdown.ts';
 import { jsonServers, localServer } from '../src/lib/mcp.ts';
 
@@ -61,6 +62,99 @@ test('final blocks replace deltas; tool output stays with the correct invocation
     ['final', 'one', 'updated'],
   );
   assert.equal(t.rows[2].tool?.duration, 42);
+});
+
+test('one tool batch per assistant step, including out-of-order results and restored failures', () => {
+  for (const historical of [false, true]) {
+    const t = new Transcript();
+    const call = (id: string, name = 'read') => ({ type: 'toolCall', id, name });
+    t.message({ role: 'user', content: 'check' });
+    t.message(
+      {
+        role: 'assistant',
+        content: [{ type: 'thinking', thinking: 'first' }, call('a'), call('b'), call('c', 'grep')],
+      },
+      historical,
+    );
+    for (const id of ['b', 'c', 'a'])
+      t.message({
+        role: 'toolResult',
+        toolCallId: id,
+        toolName: id === 'c' ? 'grep' : 'read',
+        content: id,
+        isError: id === 'b',
+      });
+    t.message({ role: 'assistant', content: [call('d')] }, historical);
+    t.message({ role: 'assistant', content: [{ type: 'thinking', thinking: 'last' }] }, historical);
+    t.message({ role: 'assistant', content: 'visible answer' });
+    t.message({ role: 'user', content: 'next' });
+    const items = timeline(t.rows, []);
+    assert.deepEqual(
+      items.map((item) => item.kind),
+      ['message', 'activity', 'message', 'message'],
+    );
+    const work = items[1];
+    assert.equal(work.kind, 'activity');
+    assert.equal(work.latest?.row.text, 'last');
+    assert.equal(work.failures, 1);
+    assert.equal(work.lastBatch?.calls[0].tool?.id, 'd');
+    const batches = work.steps.filter((step) => step.kind === 'batch');
+    assert.deepEqual(
+      batches.map((step) => batchLabel(step.calls)),
+      ['read ×2 · grep', 'read'],
+    );
+    assert.deepEqual(
+      batches[0].calls.map((row) => row.text),
+      ['a', 'b', 'c'],
+    );
+  }
+});
+
+test('assistant message boundaries beat interleaved text and recycled provider call IDs', () => {
+  const t = new Transcript();
+  const read = { type: 'toolCall', id: '0', name: 'read' };
+  t.message({
+    role: 'assistant',
+    content: [read, { type: 'text', text: 'still visible' }, { ...read, id: '1' }],
+  });
+  t.message({ role: 'toolResult', toolCallId: '0', content: 'first' });
+  t.message({ role: 'toolResult', toolCallId: '1', content: 'error', isError: true });
+  t.message({ role: 'assistant', content: [read] });
+  t.message({ role: 'toolResult', toolCallId: '0', content: 'second' });
+  const [first, text, second] = timeline(t.rows, []);
+  assert.equal(first.kind, 'activity');
+  assert.equal(first.failures, 1);
+  assert.equal(batchLabel(first.lastBatch!.calls), 'read ×2');
+  assert.equal(first.lastBatch?.calls[0].text, 'first');
+  assert.equal(text.kind, 'message');
+  assert.equal(text.row.text, 'still visible');
+  assert.equal(second.kind, 'activity');
+  assert.equal(second.lastBatch?.calls[0].text, 'second');
+});
+
+test('streamed calls form a single new batch, replaced in place on message_end', () => {
+  const t = new Transcript();
+  t.message({ role: 'assistant', content: [{ type: 'toolCall', id: 'a', name: 'read' }] });
+  t.delta({ type: 'thinking_delta', contentIndex: 0, delta: 'more' });
+  for (const contentIndex of [1, 2]) t.delta({ type: 'toolcall_start', contentIndex, toolName: 'read' });
+  const live = timeline(t.rows, t.streaming())[0];
+  assert.equal(live.kind, 'activity');
+  assert.equal(live.latest?.live, true);
+  assert.equal(live.lastBatch?.calls.length, 2);
+  t.message({
+    role: 'assistant',
+    content: [
+      { type: 'thinking', thinking: 'more' },
+      { type: 'toolCall', id: 'b', name: 'read' },
+      { type: 'toolCall', id: 'c', name: 'read' },
+    ],
+  });
+  const final = timeline(t.rows, t.streaming())[0];
+  assert.equal(final.kind, 'activity');
+  assert.equal(final.key, live.key);
+  assert.equal(final.lastBatch?.key, live.lastBatch?.key);
+  assert.equal(final.latest?.live, false);
+  assert.equal(final.steps.length, 3);
 });
 
 test('expanded Pi skills become a label plus the original prompt in live and restored chats', () => {

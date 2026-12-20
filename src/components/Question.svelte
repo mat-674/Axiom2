@@ -1,9 +1,9 @@
 <script lang="ts">
-  import { ws } from '../lib/workspace.svelte.ts';
+  import type { Chat } from '../lib/chat.svelte.ts';
   import type { Dialog } from '../lib/types.ts';
   import Modal from './Modal.svelte';
   import { onMount } from 'svelte';
-  let { question }: { question: Dialog } = $props();
+  let { chat: ws, question }: { chat: Chat; question: Dialog } = $props();
   let value = $state('');
   onMount(() => {
     value = question.prefill || '';

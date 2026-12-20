@@ -59,6 +59,7 @@ pub async fn mcp_servers(
     app: AppHandle,
     engine: State<'_, Engine>,
     profile: Profile,
+    expected: Option<PathBuf>,
     importing: bool,
 ) -> Result<Value> {
     if importing && profile != Profile::Axiom {
@@ -75,7 +76,7 @@ pub async fn mcp_servers(
             })
             .collect();
         view["detected"] = json!(found);
-        if let Some(dir) = engine.project(profile).await {
+        if let Some(dir) = expected.and_then(|path| engine.project(profile, &path)) {
             view["indexed"] = json!(indexed(&dir));
         }
     }
@@ -143,8 +144,14 @@ pub async fn check_mcp(
     engine: State<'_, Engine>,
     runtime: Runtime,
     profile: Profile,
+    expected: Option<PathBuf>,
 ) -> Result<Value> {
-    let cwd = engine.project(profile).await.unwrap_or(profile.dir(&app)?);
+    let cwd = match expected {
+        Some(path) => engine
+            .project(profile, &path)
+            .ok_or("Проект Pi изменился")?,
+        None => profile.dir(&app)?,
+    };
     let mut command = pi::command(&app, runtime, profile)?;
     command
         .args(["mcp", "list", "--json"])
@@ -204,10 +211,10 @@ pub async fn index_project(
     app: AppHandle,
     engine: State<'_, Engine>,
     profile: Profile,
+    expected: PathBuf,
 ) -> Result<()> {
     let project = engine
-        .project(profile)
-        .await
+        .project(profile, &expected)
         .ok_or("Сначала откройте проект.")?;
     let view = config::snapshot(&config::load(&profile.dir(&app)?)?);
     if !view["servers"]

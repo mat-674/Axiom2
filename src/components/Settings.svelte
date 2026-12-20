@@ -71,7 +71,7 @@
   async function refresh() {
     editor = undefined;
     await navigate(section);
-    if (ws.cwd) await ws.connect(ws.cwd, true);
+    if (ws.cwd) await ws.reload();
     if (!error && !ws.error) ws.notify('Настройки Pi обновлены');
   }
   async function remove(provider: Provider) {

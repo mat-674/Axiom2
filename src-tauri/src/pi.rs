@@ -2,8 +2,9 @@ use crate::{package_source, providers::read_object, runtime::Store, sessions};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
+    collections::HashMap,
     env, fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, Mutex as SyncMutex},
     time::Duration,
@@ -41,7 +42,7 @@ pub fn data_dir(app: &AppHandle) -> Result<PathBuf> {
     })
 }
 
-#[derive(Clone, Copy, PartialEq, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Profile {
     Axiom,
@@ -197,19 +198,22 @@ pub(crate) fn job_for_process(
     }
 }
 
-type ActiveFile = Arc<SyncMutex<Option<PathBuf>>>;
 struct Worker {
-    generation: String,
     profile: Profile,
     cwd: PathBuf,
-    file: ActiveFile,
-    stdin: ChildStdin,
+    file: Option<PathBuf>,
+    // Keep the session reserved until the child has actually exited.
+    process: Option<Process>,
+}
+
+struct Process {
+    stdin: Arc<Mutex<ChildStdin>>,
     child: Child,
     #[cfg(windows)]
     _job: std::os::windows::io::OwnedHandle,
 }
 
-impl Worker {
+impl Process {
     async fn stop(mut self) {
         drop(self.stdin);
         if timeout(Duration::from_secs(3), self.child.wait())
@@ -222,26 +226,74 @@ impl Worker {
 }
 
 #[derive(Default)]
-pub struct Engine(Mutex<Option<Worker>>);
-impl Engine {
-    pub async fn stop(&self) {
-        if let Some(worker) = self.0.lock().await.take() {
-            worker.stop().await;
+struct Registry {
+    workers: HashMap<String, Worker>,
+    // Only Pi's get_state may introduce a session directory. Keep it when idle
+    // workers sleep; the WebView can request a basename, never a --session path.
+    directories: HashMap<(Profile, PathBuf), PathBuf>,
+}
+
+impl Registry {
+    fn directory(&self, profile: Profile, cwd: &Path) -> Result<PathBuf> {
+        self.directories
+            .get(&(profile, cwd.to_owned()))
+            .cloned()
+            .ok_or_else(|| "Нет каталога сессий".into())
+    }
+
+    fn remember(&mut self, generation: &str, path: PathBuf) {
+        let Some(pi) = self.workers.get_mut(generation) else {
+            return;
+        };
+        if !path.is_absolute() || pi.process.is_none() {
+            return;
+        }
+        if let Some(dir) = path.parent() {
+            self.directories
+                .insert((pi.profile, pi.cwd.clone()), dir.to_owned());
+            pi.file = Some(path);
         }
     }
-    pub async fn project(&self, profile: Profile) -> Option<PathBuf> {
+
+    fn inactive(&self, path: &Path) -> Result<()> {
+        for active in self.workers.values().filter_map(|pi| pi.file.as_deref()) {
+            if active == path
+                || (active.try_exists().map_err(|e| e.to_string())?
+                    && same_file::is_same_file(active, path).map_err(|e| e.to_string())?)
+            {
+                return Err("Этот чат уже открыт в Pi".into());
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+pub struct Engine(SyncMutex<Registry>);
+impl Engine {
+    // A reloaded WebView has no listeners for its predecessor's channels.
+    pub fn reset(&self) {
+        *self.0.lock().unwrap() = Registry::default();
+    }
+    pub async fn stop(&self) {
+        let registry = std::mem::take(&mut *self.0.lock().unwrap());
+        let mut stops = tokio::task::JoinSet::new();
+        for process in registry.workers.into_values().filter_map(|w| w.process) {
+            stops.spawn(process.stop());
+        }
+        while stops.join_next().await.is_some() {}
+    }
+    pub fn project(&self, profile: Profile, expected: &Path) -> Option<PathBuf> {
         self.0
             .lock()
-            .await
-            .as_ref()
-            .filter(|pi| pi.profile == profile)
+            .unwrap()
+            .workers
+            .values()
+            .find(|pi| pi.profile == profile && pi.cwd == expected && pi.process.is_some())
             .map(|pi| pi.cwd.clone())
     }
-    pub async fn session(&self) -> Result<(PathBuf, PathBuf)> {
-        let guard = self.0.lock().await;
-        let pi = guard.as_ref().ok_or("Pi не подключён")?;
-        let path = pi.file.lock().unwrap().clone().ok_or("Нет файла сессии")?;
-        Ok((pi.cwd.clone(), path))
+    pub fn directory(&self, profile: Profile, cwd: &Path) -> Result<PathBuf> {
+        self.0.lock().unwrap().directory(profile, cwd)
     }
 }
 
@@ -264,7 +316,7 @@ fn public_model(model: &mut Value) {
     }
 }
 
-fn filter(event: &mut Value, file: &ActiveFile) -> bool {
+fn filter(event: &mut Value, engine: &Engine, generation: &str) -> bool {
     match event["type"].as_str().unwrap_or("") {
         "turn_end" | "agent_end" | "entry_appended" | "turn_start" | "message_start" => {
             return false
@@ -272,7 +324,13 @@ fn filter(event: &mut Value, file: &ActiveFile) -> bool {
         "message_end" if event["message"]["role"] == "system" => return false,
         "response" if event["success"] == true => match event["command"].as_str().unwrap_or("") {
             "get_state" => {
-                *file.lock().unwrap() = event["data"]["sessionFile"].as_str().map(PathBuf::from);
+                if let Some(file) = event["data"]["sessionFile"].as_str() {
+                    engine
+                        .0
+                        .lock()
+                        .unwrap()
+                        .remember(generation, PathBuf::from(file));
+                }
                 public_model(&mut event["data"]["model"]);
             }
             "get_messages" => {
@@ -297,7 +355,23 @@ fn filter(event: &mut Value, file: &ActiveFile) -> bool {
 }
 
 #[tauri::command]
-pub async fn stop_pi(engine: State<'_, Engine>) -> Result<()> {
+pub async fn stop_pi(engine: State<'_, Engine>, generation: String) -> Result<()> {
+    let process = engine
+        .0
+        .lock()
+        .unwrap()
+        .workers
+        .get_mut(&generation)
+        .and_then(|w| w.process.take());
+    if let Some(process) = process {
+        process.stop().await;
+        engine.0.lock().unwrap().workers.remove(&generation);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn stop_all_pi(engine: State<'_, Engine>) -> Result<()> {
     engine.stop().await;
     Ok(())
 }
@@ -309,7 +383,7 @@ pub async fn start_pi(
     runtime: Runtime,
     profile: Profile,
     generation: String,
-    resume: bool,
+    file: Option<String>,
     events: Channel<Value>,
 ) -> Result<()> {
     if !cwd.is_absolute() || !cwd.is_dir() {
@@ -323,17 +397,19 @@ pub async fn start_pi(
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     let engine = app.state::<Engine>();
-    let mut guard = engine.0.lock().await;
-    let mut path = None;
-    if let Some(old) = guard.take() {
-        if resume && old.profile == profile && old.cwd == cwd {
-            path = old.file.lock().unwrap().clone().filter(|p| p.is_file());
-        }
-        old.stop().await;
+    let mut registry = engine.0.lock().unwrap();
+    if registry.workers.contains_key(&generation) {
+        return Err("Этот процесс Pi уже запущен".into());
     }
-    if let Some(p) = &path {
-        process.arg("--session").arg(p);
-    }
+    let path = if let Some(name) = file {
+        let dir = registry.directory(profile, &cwd)?;
+        let path = sessions::resolve(&dir, &name, &cwd)?;
+        registry.inactive(&path)?;
+        process.arg("--session").arg(&path);
+        Some(path)
+    } else {
+        None
+    };
     let mut child = process
         .spawn()
         .map_err(|e| format!("Ошибка запуска Pi: {e}"))?;
@@ -341,27 +417,41 @@ pub async fn start_pi(
     let job = process_tree(&child).map_err(|e| format!("Ошибка управления процессом Pi: {e}"))?;
     let stdin = child.stdin.take().unwrap();
     let stdout = child.stdout.take().unwrap();
-    let file = Arc::new(SyncMutex::new(path));
-    *guard = Some(Worker {
-        generation,
-        profile,
-        cwd,
-        file: file.clone(),
-        stdin,
-        child,
-        #[cfg(windows)]
-        _job: job,
-    });
+    registry.workers.insert(
+        generation.clone(),
+        Worker {
+            profile,
+            cwd,
+            file: path,
+            process: Some(Process {
+                stdin: Arc::new(Mutex::new(stdin)),
+                child,
+                #[cfg(windows)]
+                _job: job,
+            }),
+        },
+    );
+    drop(registry);
     tokio::spawn(async move {
+        let engine = app.state::<Engine>();
         let mut lines = BufReader::new(stdout).lines();
         while let Ok(Some(line)) = lines.next_line().await {
             let Ok(mut event) = serde_json::from_str::<Value>(&line) else {
                 continue;
             };
-            if filter(&mut event, &file) && events.send(event).is_err() {
+            if filter(&mut event, &engine, &generation) && events.send(event).is_err() {
                 break;
             }
         }
+        let mut registry = engine.0.lock().unwrap();
+        if registry
+            .workers
+            .get(&generation)
+            .is_some_and(|w| w.process.is_some())
+        {
+            registry.workers.remove(&generation);
+        }
+        drop(registry);
         let _ = events.send(json!({"type":"disconnected"}));
     });
     Ok(())
@@ -373,10 +463,15 @@ pub async fn send_pi(
     generation: String,
     mut record: Value,
 ) -> Result<()> {
-    let mut guard = engine.0.lock().await;
-    let pi = guard
-        .as_mut()
-        .filter(|p| p.generation == generation)
+    // A slow pipe (e.g. a large attachment) must not stall any other chat.
+    let stdin = engine
+        .0
+        .lock()
+        .unwrap()
+        .workers
+        .get(&generation)
+        .and_then(|w| w.process.as_ref())
+        .map(|p| p.stdin.clone())
         .ok_or("Сеанс Pi уже закрыт")?;
     match record["type"].as_str().unwrap_or("") {
         "get_state"
@@ -394,21 +489,12 @@ pub async fn send_pi(
         "new_session" => {
             record.as_object_mut().unwrap().remove("parentSession");
         }
-        "switch_session" => {
-            let current = pi
-                .file
-                .lock()
-                .unwrap()
-                .clone()
-                .ok_or("Нет каталога сессий")?;
-            let name = record["sessionPath"].as_str().ok_or("Не выбран чат")?;
-            record["sessionPath"] = json!(sessions::resolve(&current, name, &pi.cwd)?);
-        }
         _ => return Err("Команда не поддерживается".into()),
     }
     let mut line = serde_json::to_vec(&record).map_err(|e| e.to_string())?;
     line.push(b'\n');
-    pi.stdin
+    let mut writer = stdin.lock().await;
+    writer
         .write_all(&line)
         .await
         .map_err(|_| "Потеряно соединение с Pi".into())
@@ -417,25 +503,15 @@ pub async fn send_pi(
 #[tauri::command]
 pub async fn delete_session(
     engine: State<'_, Engine>,
+    profile: Profile,
+    cwd: PathBuf,
     file: String,
     revision: String,
 ) -> Result<()> {
-    // Serialize with project switches and get_state updates while checking the active file.
-    let guard = engine.0.lock().await;
-    let worker = guard.as_ref().ok_or("Pi не подключён")?;
-    let active = worker.file.clone();
-    let cwd = worker.cwd.clone();
-    tokio::task::spawn_blocking(move || {
-        let current = active.lock().unwrap();
-        sessions::delete(
-            current.as_deref().ok_or("Нет каталога сессий")?,
-            &file,
-            &cwd,
-            &revision,
-        )
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    // Serialize the last identity check and unlink with all workers opening a session.
+    let registry = engine.0.lock().unwrap();
+    let dir = registry.directory(profile, &cwd)?;
+    sessions::delete(&dir, &file, &cwd, &revision, |path| registry.inactive(path))
 }
 
 #[tauri::command]
@@ -542,6 +618,38 @@ mod tests {
         }
         assert!(installed_packages(dir.path()).unwrap().is_empty());
     }
+    #[test]
+    fn all_sessions_stay_reserved_until_their_own_worker_exits() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut registry = Registry::default();
+        for id in ["one", "two"] {
+            let path = dir.path().join(format!("{id}.jsonl"));
+            fs::write(&path, id).unwrap();
+            registry.workers.insert(
+                id.into(),
+                Worker {
+                    profile: Profile::Axiom,
+                    cwd: dir.path().into(),
+                    file: Some(path),
+                    process: None, // Stopping: stdin closed, still waiting for exit.
+                },
+            );
+        }
+        let one = dir.path().join("one.jsonl");
+        let two = dir.path().join("two.jsonl");
+        let alias = dir.path().join("alias.jsonl");
+        fs::hard_link(&one, &alias).unwrap();
+        assert!(registry.inactive(&one).is_err());
+        assert!(registry.inactive(&alias).is_err());
+        registry.workers.remove("one");
+        registry.remember("one", one.clone()); // Late get_state cannot resurrect ownership.
+        registry.remember("two", one.clone()); // Nor can it replace a closing reservation.
+        assert!(registry.inactive(&one).is_ok());
+        assert!(registry.inactive(&alias).is_ok());
+        assert!(registry.inactive(&two).is_err());
+        assert!(registry.directories.is_empty());
+    }
+
     #[test]
     fn model_secrets_stay_in_pi() {
         let mut m = json!({"id":"demo","headers":{"Authorization":"secret"},"baseUrl":"secret"});

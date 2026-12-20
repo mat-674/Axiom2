@@ -62,12 +62,16 @@
   let query = $state('');
   let showSearch = $state(false);
   let search = $state<HTMLInputElement>();
-  let expanded = $state(true);
-  // A prompt acknowledgement can precede agent_start. Leave the start page
-  // once, on an actual run or message, not on the transient RPC sending flag.
-  const empty = $derived(!ws.rows.length && !ws.streaming.length && !ws.running);
-  const status = $derived(Object.values(ws.statuses).filter(Boolean).join(' · '));
-  const current = $derived(ws.sessions.filter((s) => s.title.toLowerCase().includes(query.toLowerCase())));
+  const chat = $derived(ws.active);
+  const empty = $derived(!chat?.rows.length && !chat?.streaming.length && !chat?.running);
+  const status = $derived(
+    Object.values(chat?.statuses ?? {})
+      .filter(Boolean)
+      .join(' · '),
+  );
+  const folders = $derived(
+    ws.recent.map((path) => ({ path, project: ws.projects.find((p) => p.cwd === path) })),
+  );
   const shortcuts = [
     {
       title: 'Разобрать проект',
@@ -94,16 +98,6 @@
         if (glide) glide.id = 'composer:travel';
       });
     }
-  });
-  $effect(() => {
-    if (!ws.switching) return;
-    return () => {
-      void tick().then(() => {
-        if (document.activeElement === document.body && !ws.switching) {
-          dock?.querySelector('textarea')?.focus({ preventScroll: true });
-        }
-      });
-    };
   });
   let changingLight: ViewTransition | undefined;
   let requestedLight: boolean | undefined;
@@ -164,19 +158,18 @@
     });
   }
   const providers = () => (settings = 'providers');
-  async function newChat() {
-    if (ws.busy) return;
-    if (!ws.ready) {
-      await ws.chooseFolder();
-      return;
-    }
+  function newChat() {
+    if (ws.changing) return;
+    if (!ws.project) return ws.chooseFolder();
     query = '';
-    expanded = true;
-    await ws.switchChat();
+    const previous = chat;
+    void ws.switchChat(ws.project);
+    // New editors focus on mount. A slow connection must not steal focus back.
+    if (ws.active === previous) document.getElementById('prompt')?.focus({ preventScroll: true });
   }
   async function focusSearch() {
     collapsed = false;
-    expanded = true;
+    if (ws.project) ws.project.expanded = true;
     showSearch = true;
     await tick();
     search?.focus();
@@ -193,14 +186,14 @@
       if (showSearch) {
         showSearch = false;
         query = '';
-      } else if (ws.running) void ws.abort();
+      } else if (chat?.running) void chat.abort();
       return;
     }
     if (!event.ctrlKey && !event.metaKey) return;
     switch (event.code) {
       case 'KeyN':
         event.preventDefault();
-        void newChat();
+        if (!event.repeat) void newChat();
         break;
       case 'KeyO':
         event.preventDefault();
@@ -264,10 +257,10 @@
         </button>
       </div>
       <nav use:sweep>
-        <button class="new" disabled={ws.busy} onclick={newChat}>
+        <button class="new" disabled={ws.changing} onclick={newChat}>
           <SquarePen size={16} /> Новый чат <kbd>Ctrl N</kbd>
         </button>
-        <button disabled={ws.busy} onclick={() => ws.chooseFolder()}>
+        <button disabled={ws.changing} onclick={() => ws.chooseFolder()}>
           <FolderPlus size={16} /> Открыть папку <kbd>Ctrl O</kbd>
         </button>
         {#if showSearch}
@@ -297,56 +290,47 @@
           Проекты<button
             class="icon"
             aria-label="Добавить проект"
-            disabled={ws.busy}
+            disabled={ws.changing}
             onclick={() => ws.chooseFolder()}
           >
             <Plus size={15} />
           </button>
         </div>
-        {#if ws.cwd}
+        {#each folders as { path, project } (path)}
+          {@const expanded = project && (project.expanded || !!query)}
           <SidebarRow
-            item={ws.cwd}
-            onclick={() => (expanded = !expanded)}
+            {path}
+            {project}
+            onclick={() => {
+              if (project && project === ws.project) project.expanded = !project.expanded;
+              else void ws.connect(path);
+            }}
             onremove={() => {
               query = '';
               showSearch = false;
-              expanded = true;
             }}
           >
-            {#if expanded}<ChevronDown size={13} />{:else}<ChevronRight size={13} />{/if}<FolderOpen
-              size={16}
-            /><span class="ellipsis">{basename(ws.cwd)}</span>
+            {#if expanded}<ChevronDown size={13} /><FolderOpen size={16} />
+            {:else}<ChevronRight size={13} /><Folder size={16} />{/if}
+            <span class="ellipsis grow">{basename(path)}</span>
           </SidebarRow>
-          {#if expanded}
-            <div class="tree" use:selection={ws.file}>
-              {#if !query && !ws.sessions.some((s) => s.file === ws.file)}
-                {#if ws.rows.length || ws.running || ws.sending}
-                  <div class="current chat ellipsis">{ws.title}</div>
-                {:else if ws.hasDraft}
-                  <SidebarRow item={null} onclick={() => document.getElementById('prompt')?.focus()}>
-                    <span class="ellipsis">Черновик</span>
-                  </SidebarRow>
-                {/if}
-              {/if}
-              {#each current as session (session.file)}
-                <SidebarRow item={session} onclick={() => ws.switchChat(session.file)}>
-                  <span class="ellipsis grow">{session.title}</span><small>{time(session.modified)}</small>
+          {#if project && expanded}
+            <div class="tree" use:selection={project === ws.project ? chat?.id : undefined}>
+              {#each project.entries.filter((s) => s.title
+                  .toLowerCase()
+                  .includes(query.toLowerCase())) as entry (entry.key)}
+                <SidebarRow {path} {project} {entry} onclick={() => ws.switchChat(project, entry)}>
+                  <span class="ellipsis grow">{entry.title}</span>
+                  {#if entry.session && !entry.chat?.indicator}<small>
+                      {time(entry.session.modified)}
+                    </small>{/if}
                 </SidebarRow>
               {:else}{#if query}<p>Ничего не найдено</p>{/if}{/each}
+              {#if project.more}<button class="link compact" onclick={() => project.list(true)}>
+                  Ещё чаты
+                </button>{/if}
             </div>
           {/if}
-        {/if}
-        {#each ws.recent.filter((path) => path !== ws.cwd) as path}
-          <SidebarRow
-            item={path}
-            onclick={() => {
-              expanded = true;
-              query = '';
-              ws.connect(path);
-            }}
-          >
-            <ChevronRight size={13} /><Folder size={16} /><span class="ellipsis">{basename(path)}</span>
-          </SidebarRow>
         {/each}
         {#if !ws.recent.length && !ws.cwd}
           <div class="no-projects">
@@ -388,9 +372,11 @@
           <PanelLeftOpen size={18} />
         </button>{/if}
       {#if ws.cwd}
-        <button class="crumb" title={ws.cwd} disabled={ws.busy} onclick={() => ws.chooseFolder()}>
+        <button class="crumb" title={ws.cwd} disabled={ws.changing} onclick={() => ws.chooseFolder()}>
           <Folder size={15} /><span class="ellipsis">{basename(ws.cwd)}</span>
-        </button><ChevronRight size={13} />{#key ws.title}<span class="ellipsis title">{ws.title}</span>{/key}
+        </button><ChevronRight size={13} />{#key chat?.title}<span class="ellipsis title">
+            {chat?.title}
+          </span>{/key}
       {:else}<span class="title">Рабочая область</span>{/if}
       <div class="grow"></div>
       {#if collapsed}<button
@@ -452,7 +438,7 @@
       {#if ws.error}
         <div class="banner problem">
           <CircleAlert size={16} /><span class="grow">{ws.error}</span>
-          {#if ws.cwd && !ws.ready}<button class="ghost compact" onclick={() => ws.connect(ws.cwd, true)}>
+          {#if chat && !ws.ready}<button class="ghost compact" onclick={() => chat?.focus()}>
               <RotateCw size={13} /> Повторить
             </button>{/if}
           <button class="icon" aria-label="Закрыть ошибку" onclick={() => (ws.error = '')}>
@@ -460,7 +446,7 @@
           </button>
         </div>
       {/if}
-      {#if !ws.cwd}
+      {#if !chat}
         <section class="intro">
           <Signature />
           <h1>С чего начнём?</h1>
@@ -481,25 +467,25 @@
         <div class="footnote">
           Pi может изменять файлы и выполнять команды. Открывайте только доверенные проекты.
         </div>
-      {:else if !ws.switching && (ws.connecting || !ws.ready)}
+      {:else if !ws.ready && (!ws.connecting || chat.saved)}
         <section class="intro">
           {#if ws.connecting}<LoaderCircle class="spin" size={26} />
             <p>Загружаем проект…</p>
           {:else}<h2>Нет соединения с Pi</h2>
-            <button class="secondary retry" onclick={() => ws.connect(ws.cwd, true)}>
+            <button class="secondary retry" onclick={() => chat?.focus()}>
               <RotateCw size={16} /> Переподключиться
             </button>{/if}
         </section>
       {:else}
-        <section class="conversation" class:empty inert={ws.switching}>
+        <section class="conversation" class:empty>
           {#if empty}
             <Signature />
             <h1 out:foldAway>Над чем поработаем?</h1>
           {:else}
-            {#key ws.file}<Thread />{/key}
+            {#key chat.id}<Thread {chat} />{/key}
           {/if}
           <div class="dock measure" bind:this={dock}>
-            <Composer {providers} />
+            {#key chat.id}<Composer {chat} {providers} />{/key}
             {#if empty}
               <div class="suggestions" out:foldAway>
                 {#each shortcuts as item}
@@ -517,13 +503,15 @@
           </div>
         </section>
         <div class="footnote">
-          {#if ws.usage || ws.stats.tokens?.total}
-            <TokenUsage usage={ws.usage} stats={ws.stats} />
+          {#if chat.usage || chat.stats.tokens?.total}
+            <TokenUsage usage={chat.usage} stats={chat.stats} />
           {:else if !status}
             <div class="ellipsis">
-              {ws.model
-                ? `${ws.providerName(ws.model.provider)} · ${ws.model.id}`
-                : 'Выберите модель или добавьте своего провайдера'}
+              {chat.connecting
+                ? 'Подключение…'
+                : chat.model
+                  ? `${ws.providerName(chat.model.provider)} · ${chat.model.id}`
+                  : 'Выберите модель или добавьте своего провайдера'}
             </div>
           {/if}
           {#if status}<div class="ellipsis">{status}</div>{/if}
@@ -544,6 +532,9 @@
         {light}
         {toggleTheme}
       />{/key}{/if}
-  {#if ws.dialogs.length}{#key ws.dialogs[0].id}<Question question={ws.dialogs[0]} />{/key}{/if}
+  {#if chat?.dialogs.length}{#key `${chat.id}:${chat.dialogs[0].id}`}<Question
+        {chat}
+        question={chat.dialogs[0]}
+      />{/key}{/if}
   {#if ws.toast && !settings}<div class="toast" role="status">{ws.toast}</div>{/if}
 </div>

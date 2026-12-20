@@ -53,7 +53,12 @@
     active.some((s) => s.graph && s.enabled) && data?.detected.some((d) => d.name === 'codegraph'),
   );
   const projectReports = $derived(report?.servers.filter((s) => s.project) ?? []);
-  const read = () => invoke<ProfileServers>('mcp_servers', { profile: ws.profile, importing: false });
+  const read = () =>
+    invoke<ProfileServers>('mcp_servers', {
+      profile: ws.profile,
+      expected: ws.cwd || null,
+      importing: false,
+    });
   onMount(() => {
     void load();
   });
@@ -92,7 +97,7 @@
       ws.changing = false;
       if (ws.cwd) {
         progress = 'Переподключаем Pi…';
-        await ws.connect(ws.cwd, true);
+        await ws.reload();
         if (ws.error) error = ws.error;
       }
       if (change.action === 'remove') message = 'Сервер удалён из профиля.';
@@ -113,7 +118,11 @@
     report = undefined;
     try {
       data = await read();
-      report = await invoke<Reports>('check_mcp', { runtime: ws.runtime, profile: ws.profile });
+      report = await invoke<Reports>('check_mcp', {
+        runtime: ws.runtime,
+        profile: ws.profile,
+        expected: ws.cwd || null,
+      });
       if (report.errors) error = `Ошибок в конфигурации MCP: ${report.errors}. Проверьте mcp.json.`;
       else if (!report.servers.length) message = 'Pi не нашёл настроенных серверов.';
     } catch (e) {
@@ -128,7 +137,7 @@
     ws.indexing = cwd;
     error = message = '';
     try {
-      await invoke('index_project', { profile });
+      await invoke('index_project', { profile, expected: cwd });
       message = `Индекс готов · ${basename(cwd)}`;
       if (data) data = { ...data, indexed: true };
     } catch (e) {

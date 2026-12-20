@@ -103,7 +103,7 @@
       const cwd = ws.cwd;
       await ws.readProviders();
       if (unmounted || ws.busy || ws.cwd !== cwd) return;
-      if (cwd) await ws.connect(cwd, true);
+      if (cwd) await ws.reload();
       if (cwd && ws.error) throw Error(ws.error);
       const current = await config();
       if (unmounted || ws.cwd !== cwd) return;

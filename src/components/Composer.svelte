@@ -16,23 +16,30 @@
   import { onMount } from 'svelte';
   import { sendFrom, selection } from '../lib/motion.ts';
   import ModelPicker from './ModelPicker.svelte';
-  import { ws } from '../lib/workspace.svelte.ts';
+  import type { Chat } from '../lib/chat.svelte.ts';
   import { imageUrl } from '../lib/attachments.ts';
   import { levelName } from '../lib/models.ts';
-  let { providers }: { providers: () => void } = $props();
+  let { chat: ws, providers }: { chat: Chat; providers: () => void } = $props();
   let input: HTMLTextAreaElement;
   let files: HTMLInputElement;
   let dragging = $state(false);
   let picker = $state(false);
   let selected = $state(0);
   let slashClosed = $state(false);
-  let mode = $state<'steer' | 'followUp'>('steer');
   const slash = $derived(
     !slashClosed && /^\/[^\s]*$/.test(ws.draft)
       ? ws.commands.filter((c) => c.name.toLowerCase().includes(ws.draft.slice(1).toLowerCase())).slice(0, 7)
       : [],
   );
-  const disabled = $derived(!ws.ready || ws.connecting || ws.changing || ws.sending || ws.attaching);
+  const disabled = $derived(
+    !ws.ready ||
+      ws.connecting ||
+      ws.changing ||
+      ws.sending ||
+      ws.attaching ||
+      ws.stopping ||
+      ws.project.workspace.changing,
+  );
   const hasContent = $derived(!!ws.draft.trim() || ws.attachments.length > 0);
   const canSend = $derived(!disabled && hasContent && (ws.routable || ws.draft.startsWith('/')));
   function addFiles(list: FileList | null) {
@@ -63,7 +70,7 @@
     if (canSend) {
       const deliver = !ws.running && sendFrom(input);
       pending = deliver ? { offset: ws.rows.length, deliver } : undefined;
-      void ws.submit(mode);
+      void ws.submit();
       input.focus();
     }
   }
@@ -212,7 +219,9 @@
       <button
         class="ghost model"
         aria-label="Выбрать модель"
-        title={ws.model ? `${ws.providerName(ws.model.provider)} / ${ws.model.id}` : 'Добавить провайдера'}
+        title={ws.model
+          ? `${ws.project.workspace.providerName(ws.model.provider)} / ${ws.model.id}`
+          : 'Добавить провайдера'}
         disabled={ws.busy}
         onclick={() => {
           if (ws.models.length) picker = true;
@@ -249,11 +258,17 @@
         <button
           class="ghost mode"
           title="Как отправить сообщение при работающем агенте"
-          onclick={() => (mode = mode === 'steer' ? 'followUp' : 'steer')}
+          onclick={() => (ws.mode = ws.mode === 'steer' ? 'followUp' : 'steer')}
         >
-          <ListPlus size={15} />{mode === 'steer' ? 'Уточнить' : 'В очередь'}
+          <ListPlus size={15} />{ws.mode === 'steer' ? 'Уточнить' : 'В очередь'}
         </button>
-        <button class="stop" title="Остановить · Esc" aria-label="Остановить" onclick={() => ws.abort()}>
+        <button
+          class="stop"
+          disabled={ws.stopping}
+          title="Остановить · Esc"
+          aria-label="Остановить"
+          onclick={() => ws.abort()}
+        >
           <Square size={13} fill="currentColor" />
         </button>
       {/if}
@@ -268,7 +283,7 @@
     </div>
   </div>
 </div>
-{#if picker}<ModelPicker close={() => (picker = false)} {providers} />{/if}
+{#if picker}<ModelPicker chat={ws} close={() => (picker = false)} {providers} />{/if}
 
 <style>
   .compose {

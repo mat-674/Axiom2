@@ -28,6 +28,7 @@ export interface Message {
 }
 export type Delta = {
   type: string;
+  id?: string;
   contentIndex: number;
   delta?: string;
   content?: string;
@@ -36,7 +37,7 @@ export type Delta = {
 export type ToolEvent = {
   type: string;
   toolCallId: string;
-  toolName: string;
+  toolName?: string;
   args?: unknown;
   result?: Message;
   partialResult?: Message;
@@ -50,6 +51,7 @@ export type Row = {
   images?: string[];
   tool?: {
     id: string;
+    batch: string;
     name: string;
     args: unknown;
     state: 'running' | 'done' | 'failed' | 'unknown';
@@ -82,6 +84,7 @@ export class Transcript {
   rows: Row[] = [];
   private index = new Map<string, number>();
   private partial: Row[] = [];
+  private step = 0;
   usage?: Usage & { live: boolean };
 
   delta(event: Delta, usage?: Usage) {
@@ -91,7 +94,18 @@ export class Transcript {
     if (event.type === 'thinking_start') {
       this.partial[i] = { kind: 'thinking', text: '' };
     } else if (event.type === 'toolcall_start') {
-      this.partial[i] = { kind: 'note', text: `Подготовка · ${event.toolName || 'инструмент'}` };
+      // All pending calls in a single assistant message belong to one batch.
+      this.partial[i] = {
+        kind: 'tool',
+        text: '',
+        tool: {
+          id: event.id || `pending:${i}`,
+          batch: `step:${this.step}`,
+          name: event.toolName || 'инструмент',
+          args: undefined,
+          state: 'running',
+        },
+      };
     } else if (['text_delta', 'thinking_delta', 'text_end', 'thinking_end'].includes(event.type)) {
       this.partial[i] = {
         kind: event.type.startsWith('thinking') ? 'thinking' : 'assistant',
@@ -100,7 +114,7 @@ export class Transcript {
     }
   }
   streaming() {
-    return this.partial.filter((row) => row?.text);
+    return this.partial.filter((row) => row?.text || row?.tool);
   }
 
   message(m: Message, historical = false) {
@@ -109,15 +123,18 @@ export class Transcript {
       const usage = m.usage?.totalTokens ? m.usage : this.usage?.live ? this.usage : undefined;
       this.usage = usage && { ...usage, live: false };
       const blocks = Array.isArray(m.content) ? m.content : [{ type: 'text', text: content(m) }];
+      const batch = `step:${this.step++}`;
       for (const b of blocks) {
         if (b.type === 'text' && b.text) this.rows.push({ kind: 'assistant', text: b.text });
         if (b.type === 'thinking' && !b.redacted && b.thinking)
           this.rows.push({ kind: 'thinking', text: b.thinking });
-        if (b.type === 'toolCall' && b.id)
+        if (b.type === 'toolCall' && b.id) {
           this.tool(
-            { type: 'tool_execution_start', toolName: b.name ?? 'tool', toolCallId: b.id, args: b.arguments },
+            { type: 'tool_execution_start', toolName: b.name, toolCallId: b.id, args: b.arguments },
             historical,
+            batch,
           );
+        }
       }
       if (m.stopReason === 'error')
         this.rows.push({ kind: 'error', text: m.errorMessage || 'Ошибка провайдера' });
@@ -142,7 +159,7 @@ export class Transcript {
       this.tool({
         type: 'tool_execution_end',
         toolCallId: m.toolCallId,
-        toolName: m.toolName ?? 'tool',
+        toolName: m.toolName,
         result: m,
         isError: m.isError,
       });
@@ -152,8 +169,12 @@ export class Transcript {
     else if (m.summary) this.rows.push({ kind: 'note', text: `Резюме · ${m.summary}` });
   }
 
-  tool(e: ToolEvent, historical = false) {
-    const pos = this.index.get(e.toolCallId) ?? this.rows.length;
+  tool(e: ToolEvent, historical = false, batch?: string) {
+    let pos = this.index.get(e.toolCallId) ?? this.rows.length;
+    // Providers can reuse a call ID across steps. A new declaration owns
+    // subsequent results, while updates to the same call stay in place.
+    const previous = this.rows[pos]?.tool?.batch;
+    if (batch && previous?.startsWith('step:') && previous !== batch) pos = this.rows.length;
     const existing = this.rows[pos];
     this.index.set(e.toolCallId, pos);
     const result = e.result ?? e.partialResult;
@@ -161,17 +182,20 @@ export class Transcript {
       kind: 'tool',
       text: result ? clean(content(result)) : (existing?.text ?? ''),
       tool: {
-        name: e.toolName,
+        name: e.toolName ?? existing?.tool?.name ?? 'tool',
         id: e.toolCallId,
+        batch: batch ?? existing?.tool?.batch ?? `result:${e.toolCallId}`,
         args: e.args ?? existing?.tool?.args,
         state:
           e.type === 'tool_execution_end'
             ? e.isError
               ? 'failed'
               : 'done'
-            : historical
-              ? 'unknown'
-              : 'running',
+            : existing?.tool?.state === 'done' || existing?.tool?.state === 'failed'
+              ? existing.tool.state
+              : historical
+                ? 'unknown'
+                : 'running',
         duration: e.durationMs ?? existing?.tool?.duration,
       },
     };

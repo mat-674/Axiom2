@@ -326,9 +326,7 @@ async fn project(
         return Ok(None);
     };
     app.state::<Engine>()
-        .project(profile)
-        .await
-        .filter(|cwd| *cwd == expected)
+        .project(profile, &expected)
         .map(Some)
         .ok_or_else(|| "Проект Pi изменился или недоступен. Переподключите проект.".into())
 }

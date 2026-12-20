@@ -1,4 +1,4 @@
-use crate::pi::Engine;
+use crate::pi::{Engine, Profile};
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -139,47 +139,52 @@ fn summarize(file: &Path, cwd: &Path) -> Option<Session> {
     })
 }
 
-fn sibling(current: &Path, file: &str) -> Result<PathBuf, String> {
+fn sibling(dir: &Path, file: &str) -> Result<PathBuf, String> {
     if Path::new(file).file_name().and_then(|s| s.to_str()) != Some(file)
         || file.contains(['/', '\\', ':'])
     {
         return Err("Некорректное имя сессии".into());
     }
-    Ok(current.with_file_name(file))
+    Ok(dir.join(file))
 }
 
-pub fn resolve(current: &Path, file: &str, cwd: &Path) -> Result<PathBuf, String> {
-    let path = sibling(current, file)?;
+pub fn resolve(dir: &Path, file: &str, cwd: &Path) -> Result<PathBuf, String> {
+    let path = sibling(dir, file)?;
     summarize(&path, cwd).ok_or("Чат не найден в этом проекте")?;
     Ok(path)
 }
 
-pub fn delete(current: &Path, file: &str, cwd: &Path, revision: &str) -> Result<(), String> {
-    let path = sibling(current, file)?;
-    let dir = path.parent().ok_or("Нет каталога сессий")?;
+pub fn delete(
+    dir: &Path,
+    file: &str,
+    cwd: &Path,
+    revision: &str,
+    inactive: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    let path = sibling(dir, file)?;
     if !dir.is_absolute() || linked(&dir.symlink_metadata().map_err(|e| e.to_string())?) {
         return Err("Нельзя удалять чаты через ссылку на папку".into());
-    }
-    if current == path
-        || (current.try_exists().map_err(|e| e.to_string())?
-            && same_file::is_same_file(current, &path).map_err(|e| e.to_string())?)
-    {
-        return Err("Сначала переключитесь на другой чат".into());
     }
     let session = summarize(&path, cwd).ok_or("Чат не найден в этом проекте")?;
     if session.revision != revision {
         return Err("Чат изменился. Проверьте его и повторите удаление.".into());
     }
+    inactive(&path)?;
     fs::remove_file(path).map_err(|e| format!("Не удалось удалить чат: {e}"))
 }
 
 #[tauri::command]
-pub async fn list_sessions(engine: tauri::State<'_, Engine>) -> Result<Vec<Session>, String> {
-    let (cwd, current) = engine.session().await?;
+pub async fn list_sessions(
+    engine: tauri::State<'_, Engine>,
+    profile: Profile,
+    cwd: PathBuf,
+    limit: usize,
+) -> Result<Vec<Session>, String> {
+    let dir = engine.directory(profile, &cwd)?;
     tokio::task::spawn_blocking(move || {
-        let Some(dir) = current.parent().filter(|d| d.is_dir()) else {
+        if !dir.is_dir() {
             return Ok(Vec::new());
-        };
+        }
         let mut files: Vec<_> = fs::read_dir(dir)
             .map_err(|e| e.to_string())?
             .flatten()
@@ -200,20 +205,11 @@ pub async fn list_sessions(engine: tauri::State<'_, Engine>) -> Result<Vec<Sessi
             })
             .collect();
         files.sort_by_key(|(time, _)| std::cmp::Reverse(*time));
-        let mut sessions: Vec<_> = files
+        Ok(files
             .into_iter()
             .filter_map(|(_, path)| summarize(&path, &cwd))
-            .take(250)
-            .collect();
-        // An older open chat must still have its own action button.
-        if sessions.len() == 250
-            && !sessions
-                .iter()
-                .any(|s| Some(s.file.as_str()) == current.file_name().and_then(|n| n.to_str()))
-        {
-            sessions.extend(summarize(&current, &cwd));
-        }
-        Ok(sessions)
+            .take(limit.saturating_add(1))
+            .collect())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -228,8 +224,12 @@ mod tests {
         let path = dir.path().join("chat.jsonl");
         fs::write(&path, "{\"type\":\"session\",\"id\":\"test\",\"cwd\":\"a\"}\n{\"message\":{\"role\":\"user\",\"content\":[{\"text\":\"Привет\"}]}}\n").unwrap();
         assert_eq!(summarize(&path, Path::new("a")).unwrap().title, "Привет");
-        assert!(resolve(&path, "chat.jsonl", Path::new("b")).is_err());
-        assert!(resolve(&path, "../chat.jsonl", Path::new("a")).is_err());
+        assert_eq!(
+            resolve(dir.path(), "chat.jsonl", Path::new("a")).unwrap(),
+            path
+        );
+        assert!(resolve(dir.path(), "chat.jsonl", Path::new("b")).is_err());
+        assert!(resolve(dir.path(), "../chat.jsonl", Path::new("a")).is_err());
     }
 
     #[test]
@@ -265,13 +265,23 @@ mod tests {
         fs::write(&current, header).unwrap();
         fs::write(&chat, header).unwrap();
         let revision = summarize(&chat, cwd).unwrap().revision;
-        assert!(delete(&chat, "chat.jsonl", cwd, &revision).is_err());
-        assert!(delete(&current, "../chat.jsonl", cwd, &revision).is_err());
-        assert!(delete(&current, "chat.jsonl", Path::new("other"), &revision).is_err());
+        assert!(delete(dir.path(), "chat.jsonl", cwd, &revision, |_| Err(
+            "active".into()
+        ))
+        .is_err());
+        assert!(delete(dir.path(), "../chat.jsonl", cwd, &revision, |_| Ok(())).is_err());
+        assert!(delete(
+            dir.path(),
+            "chat.jsonl",
+            Path::new("other"),
+            &revision,
+            |_| Ok(())
+        )
+        .is_err());
         fs::write(&chat, format!("{header}\n{{}}\n")).unwrap();
-        assert!(delete(&current, "chat.jsonl", cwd, &revision).is_err());
+        assert!(delete(dir.path(), "chat.jsonl", cwd, &revision, |_| Ok(())).is_err());
         let fresh = summarize(&chat, cwd).unwrap();
-        delete(&current, "chat.jsonl", cwd, &fresh.revision).unwrap();
+        delete(dir.path(), "chat.jsonl", cwd, &fresh.revision, |_| Ok(())).unwrap();
         assert!(!chat.exists());
         assert_eq!(fs::read_to_string(&current).unwrap(), header);
     }
@@ -286,16 +296,23 @@ mod tests {
         let alias = a.path().join("alias.jsonl");
         fs::hard_link(&current, &alias).unwrap();
         let revision = summarize(&alias, cwd).unwrap().revision;
-        assert!(delete(&current, "alias.jsonl", cwd, &revision).is_err());
+        assert!(delete(a.path(), "alias.jsonl", cwd, &revision, |path| {
+            if same_file::is_same_file(path, &current).unwrap() {
+                Err("active".into())
+            } else {
+                Ok(())
+            }
+        })
+        .is_err());
         let other = b.path().join("alias.jsonl");
         fs::copy(&alias, &other).unwrap();
-        let new = b.path().join("not-saved.jsonl");
-        assert!(delete(&new, "alias.jsonl", cwd, &revision).is_err());
+        assert!(delete(b.path(), "alias.jsonl", cwd, &revision, |_| Ok(())).is_err());
         delete(
-            &new,
+            b.path(),
             "alias.jsonl",
             cwd,
             &summarize(&other, cwd).unwrap().revision,
+            |_| Ok(()),
         )
         .unwrap();
         assert!(alias.exists() && current.exists() && !other.exists());

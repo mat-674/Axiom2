@@ -1,13 +1,13 @@
 <script lang="ts">
   import { Check, Search, Plus, Box } from '@lucide/svelte';
-  import { ws } from '../lib/workspace.svelte.ts';
+  import type { Chat } from '../lib/chat.svelte.ts';
   import type { LiveModel } from '../lib/types.ts';
   import Modal from './Modal.svelte';
-  let { close, providers }: { close: () => void; providers: () => void } = $props();
+  let { chat: ws, close, providers }: { chat: Chat; close: () => void; providers: () => void } = $props();
   let query = $state('');
   const matches = $derived(
     ws.models.filter((m) =>
-      `${ws.providerName(m.provider)} ${m.id} ${m.name} ${m.provider}`
+      `${ws.project.workspace.providerName(m.provider)} ${m.id} ${m.name} ${m.provider}`
         .toLowerCase()
         .includes(query.trim().toLowerCase()),
     ),
@@ -32,7 +32,7 @@
   </div>
   <div class="results">
     {#each groups as id}
-      <h4><Box size={13} /> {ws.providerName(id)}</h4>
+      <h4><Box size={13} /> {ws.project.workspace.providerName(id)}</h4>
       {#each matches.filter((m) => m.provider === id) as m}
         <button onclick={() => pick(m)} title={m.id}>
           <span class="grow ellipsis">{m.name || m.id}</span><small>

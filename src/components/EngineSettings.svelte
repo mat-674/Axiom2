@@ -49,7 +49,7 @@
       await ws.readRuntimes();
       message = `Встроенный Pi ${ws.runtimes.version} готов к работе.`;
       ws.changing = false;
-      if (ws.runtime === 'bundled' && ws.cwd) await ws.connect(ws.cwd, true);
+      if (ws.runtime === 'bundled' && ws.cwd) await ws.reload();
       if (ws.error && ws.cwd && !ws.ready) error = ws.error;
     } catch (e) {
       available = undefined;
@@ -134,11 +134,11 @@
       {pending === 'shared'
         ? 'Будут доступны ключи, плагины и чаты терминального Pi. Изменения в этом профиле затронут терминал.'
         : 'Вернёмся в отдельный профиль Axiom2. Файлы терминального Pi останутся на месте.'}
-      {ws.cwd ? 'Текущий проект закроется.' : ''}
+      {ws.cwd ? 'Все проекты закроются.' : ''}
       {panel.count
         ? `Вкладок терминала: ${panel.count}. Они закроются вместе со всеми запущенными в них процессами.`
         : ''}
-      {ws.hasDraft ? 'Неотправленный черновик будет потерян.' : ''}
+      {ws.hasDraft ? 'Неотправленные черновики будут потеряны.' : ''}
     </p>
     <div class="actions">
       <button class="ghost compact" onclick={() => (pending = undefined)}>Отмена</button>

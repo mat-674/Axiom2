@@ -56,7 +56,7 @@
       ws.changing = false;
       if (ws.cwd) {
         activity = 'Загрузка команд Pi…';
-        await ws.connect(ws.cwd, true);
+        await ws.reload();
         if (ws.error) problem = ws.error;
       }
       result = { install: 'Пакет установлен', update: 'Пакет обновлён', remove: 'Пакет удалён' }[action];
