@@ -836,11 +836,11 @@
           <p>
             {ws.runtimes.starting
               ? vm.title
-              : vm.error || 'Подключитесь к другому устройству или включите локальный Pi.'}
+              : vm.error || (import.meta.env.VITE_NETWORK_ONLY === '1' ? 'Подключитесь к другому устройству.' : 'Подключитесь к другому устройству или включите локальный Pi.')}
           </p>
           <div class="start-actions">
             <button class="primary" onclick={devices}><MonitorSmartphone size={17} />Устройства</button>
-            <button class="secondary" onclick={localPi}>Локальный Pi</button>
+            {#if import.meta.env.VITE_NETWORK_ONLY !== '1'}<button class="secondary" onclick={localPi}>Локальный Pi</button>{/if}
           </div>
         </section>
       {:else if !chat}

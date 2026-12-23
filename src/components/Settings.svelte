@@ -213,7 +213,9 @@
           {/if}
         {:else if section === 'extensions'}
           {#if ws.runtimes.android}
-            {#if ws.local}
+            {#if import.meta.env.VITE_NETWORK_ONLY === '1'}
+              <p>Управляйте расширениями на устройстве, где запущен Pi.</p>
+            {:else if ws.local}
               <PackageSettings {close} />
             {:else}
               <div class="empty">
@@ -234,7 +236,7 @@
           {/if}
         {:else}
           {#if !ws.runtimes.android}<AppUpdate />
-            <EngineSettings />{:else}<button
+            <EngineSettings />{:else if import.meta.env.VITE_NETWORK_ONLY !== '1'}<button
               class="link"
               onclick={manageLinux}
             >

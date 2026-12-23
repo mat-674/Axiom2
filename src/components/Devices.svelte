@@ -151,7 +151,7 @@
       </div>
       {#if narrow}
         <div class="tabs" role="group" aria-label="Раздел устройств" use:selection={current}>
-          {#each tabs as item}
+          {#each (import.meta.env.VITE_NETWORK_ONLY === '1' ? tabs.slice(0, 2) : tabs) as item}
             <button aria-pressed={current === item} onclick={() => tab(item)}>{item}
               {#if item === 'Связь' && link.attention}<b>!</b>{/if}
             </button>
@@ -175,7 +175,7 @@
       </button><small>Это устройство</small>
     </div>
     {#if info && contacts}<code>{fingerprint(info.key)}</code>{/if}
-    {#if local && ws.runtimes.android}
+    {#if local && ws.runtimes.android && import.meta.env.VITE_NETWORK_ONLY !== '1'}
       <LocalPi />
     {:else if local}
       <button

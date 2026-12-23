@@ -117,6 +117,7 @@
         {:else}
           <button class="primary" onclick={devices}><MonitorSmartphone size={20} />Подключить устройство<ArrowRight size={18} /></button>
         {/each}
+        {#if import.meta.env.VITE_NETWORK_ONLY !== '1'}
         <button class="secondary local-pi" onclick={linux}>
           {#if ws.runtimes.starting}<LoaderCircle class="spin" size={19} />{:else}<Smartphone size={19} />{/if}
           <span class="grow">Локальный Pi
@@ -124,6 +125,7 @@
           </span>
           <ChevronRight size={18} />
         </button>
+        {/if}
       {:else}
         <h1>С чего начнём?</h1>
         <p>{ws.runtimes.android ? 'Создайте проект в Linux или откройте существующий.' : 'Откройте папку проекта для работы с Pi.'}</p>

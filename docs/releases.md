@@ -9,6 +9,10 @@
 3. Settings → Environments → создайте `release`. Ограничьте развёртывание защищёнными тегами `v*`, добавьте подтверждение владельцем и **environment secret** `AXIOM2_UPDATE_PRIVATE_KEY` с полным PEM, включая строки BEGIN/END. Защитите создание и изменение тегов и проверяйте код workflow и скрипта подписи до подтверждения выпуска. Дайте Actions право публиковать Releases.
 4. Добавьте файлы проекта в репозиторий, включая `.github/workflows/release.yml`, `scripts/release.mjs`, `pnpm-lock.yaml` и `src-tauri/Cargo.lock`. Для первого релиза убедитесь, что тег свободен, а версия совпадает с исходниками.
 
+## Android ARM64
+
+Для каждого выпуска увеличивайте `bundle.android.versionCode` в `src-tauri/tauri.android.conf.json`. В окружении `release` нужны `ANDROID_KEYSTORE` (PKCS12 в base64, alias `axiom2`) и `ANDROID_PASSWORD` (единый пароль хранилища и ключа). Сохраняйте резервную копию отдельно: Android требует ту же подпись для обновлений. Debug-сборку нельзя обновить релизным APK без смены подписи; перед удалением сохраните данные. CI собирает сетевой клиент без локальной VM, проверяет подписанный APK до публикации обоих пакетов.
+
 ## Выпуск
 
 Обновите `version` в `package.json`, `src-tauri/tauri.conf.json` и `src-tauri/Cargo.toml`, выполните `pnpm test:rust` для обновления Cargo.lock. Закоммитьте изменения и отправьте коммит. Первый выпуск называется **Axiom2 0.1**. В файлах сборки и Git-теге используйте полную семантическую версию `0.1.0`:

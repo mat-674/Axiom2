@@ -99,6 +99,16 @@ if "axiomNative" not in text:
     )
 build.write_text(text, encoding="utf-8")
 
+if os.environ.get('VITE_NETWORK_ONLY') == '1':
+    for name in ['libqemu-system-aarch64.so', 'libslirp.so']:
+        (jni / name).unlink(missing_ok=True)
+    for name in ['Image', 'initrd', 'alpine-packages.txt', 'QEMU.txt', 'libslirp.txt', 'mobile-components.txt']:
+        (assets / name).unlink(missing_ok=True)
+    for name in ['GPL-2.0.txt', 'GPL-3.0.txt', 'LGPL-2.1.txt', 'qrcode-generator.txt']:
+        shutil.copyfile(root / 'licenses' / name, assets / name)
+    shutil.copyfile(root / 'LICENSE', assets / 'Axiom2-LICENSE.txt')
+    raise SystemExit(0)
+
 # Only the two unmodified native executables/libraries, not the Android application.
 # For redistribution include corresponding source and licence notices (see docs/devices.md).
 apk = Path(
