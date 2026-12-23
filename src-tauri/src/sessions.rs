@@ -28,7 +28,7 @@ fn matches_project(actual: &str, cwd: &Path) -> bool {
     }
 }
 
-fn linked(meta: &fs::Metadata) -> bool {
+pub(crate) fn linked(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -110,6 +110,13 @@ fn summarize(file: &Path, cwd: &Path) -> Option<Session> {
         .chain_update(first)
         .finalize();
     let (mut prompt, mut title) = (None, None);
+    // Edits append a sibling, not a rewrite. Track each sampled entry's first
+    // user on its own branch, without retaining whole messages/attachments.
+    // For a large transcript the sampled tail may have a missing parent; in
+    // that case keep the bounded prefix fallback just as for old flat logs.
+    let mut roots = std::collections::HashMap::<String, Option<usize>>::new();
+    let mut labels = Vec::new();
+    let mut active = None;
     for line in lines {
         let Ok(item) = serde_json::from_slice::<Value>(line) else {
             continue;
@@ -117,9 +124,15 @@ fn summarize(file: &Path, cwd: &Path) -> Option<Session> {
         if item["type"] == "session_info" {
             title = item["name"].as_str().map(str::to_owned);
         }
-        if prompt.is_none() && item["message"]["role"] == "user" {
+        let parent = &item["parentId"];
+        let mut root = if parent.is_null() {
+            Some(None)
+        } else {
+            parent.as_str().and_then(|id| roots.get(id).copied())
+        };
+        if (prompt.is_none() || root == Some(None)) && item["message"]["role"] == "user" {
             let content = &item["message"]["content"];
-            prompt = content
+            let label = content
                 .as_str()
                 .or_else(|| {
                     content
@@ -128,9 +141,23 @@ fn summarize(file: &Path, cwd: &Path) -> Option<Session> {
                         .find_map(|block| block["text"].as_str())
                 })
                 .map(prompt_title);
+            if let Some(label) = label {
+                let index = labels.len();
+                labels.push(label);
+                prompt.get_or_insert(index);
+                if root.is_some() {
+                    root = Some(Some(index));
+                }
+            }
+        }
+        if let (Some(id), Some(first)) = (item["id"].as_str(), root) {
+            roots.insert(id.to_owned(), first);
+            active = first;
         }
     }
-    let text = title.or(prompt).unwrap_or_else(|| "Чат Pi".into());
+    let text = title
+        .or_else(|| active.or(prompt).map(|i| labels.swap_remove(i)))
+        .unwrap_or_else(|| "Чат Pi".into());
     Some(Session {
         file: file.file_name()?.to_str()?.into(),
         title: text.trim().chars().take(100).collect(),
@@ -173,43 +200,124 @@ pub fn delete(
     fs::remove_file(path).map_err(|e| format!("Не удалось удалить чат: {e}"))
 }
 
+// get_messages is the model context, not the transcript. Only if it starts
+// with a compaction do we ask Pi for get_entries. Never forward the raw tree
+// (including other branches, hidden extension data and system prompts) to JS.
+pub fn archived_messages(data: &mut Value) -> Option<Vec<Value>> {
+    use std::collections::{HashMap, HashSet};
+    let mut entries: HashMap<String, Value> = HashMap::new();
+    let mut leaf = data["leafId"].as_str()?.to_owned();
+    for e in data["entries"].as_array_mut()? {
+        let Some(id) = e["id"].as_str().map(str::to_owned) else {
+            continue;
+        };
+        if entries.insert(id, e.take()).is_some() {
+            return None;
+        }
+    }
+    let mut path = Vec::new();
+    let mut edited = HashSet::new();
+    loop {
+        // Removing visited entries also rejects cycles and dangling parents.
+        let entry = entries.remove(&leaf)?;
+        if entry["type"] == "context_edit" {
+            edited.insert(entry["targetId"].as_str()?.to_owned());
+        }
+        let parent = entry["parentId"].as_str().map(str::to_owned);
+        path.push(entry);
+        let Some(id) = parent else { break };
+        leaf = id;
+    }
+    path.reverse();
+    let compact = path.iter().rposition(|e| e["type"] == "compaction")?;
+    let kept = path[compact]["firstKeptEntryId"].as_str()?;
+    let end = path[..=compact].iter().position(|e| e["id"] == kept)?;
+    let mut messages = Vec::new();
+    for mut entry in path.into_iter().take(end) {
+        if entry["type"] != "message" || edited.contains(entry["id"].as_str()?) {
+            continue;
+        }
+        let m = &mut entry["message"];
+        match m["role"].as_str() {
+            Some("user" | "assistant" | "toolResult" | "bashExecution") => messages.push(m.take()),
+            Some("custom") if m["display"] == true => messages.push(m.take()),
+            _ => {}
+        }
+    }
+    Some(messages)
+}
+
+pub fn filter_archive(event: &mut Value) {
+    let messages = archived_messages(&mut event["data"]).unwrap_or_default();
+    event["data"] = serde_json::json!({"messages":messages});
+}
+
+// Use a stable cursor even on filesystems where many sessions have the same
+// timestamp. Skip earlier files before reading their (potentially large) JSONL.
+#[derive(serde::Deserialize)]
+pub struct Cursor {
+    modified: u64,
+    file: String,
+}
+
+fn page(
+    dir: &Path,
+    cwd: &Path,
+    limit: usize,
+    after: Option<Cursor>,
+) -> Result<Vec<Session>, String> {
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut files: Vec<_> = fs::read_dir(dir)
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .filter_map(|entry| {
+            let file = entry.path();
+            let name = file.file_name()?.to_str()?.to_owned();
+            if file.extension()? != "jsonl" {
+                return None;
+            }
+            let modified = entry
+                .metadata()
+                .ok()?
+                .modified()
+                .ok()?
+                .duration_since(UNIX_EPOCH)
+                .ok()?
+                .as_millis() as u64;
+            if after.as_ref().is_some_and(|c| {
+                modified > c.modified || (modified == c.modified && name <= c.file)
+            }) {
+                return None;
+            }
+            Some((std::cmp::Reverse(modified), name))
+        })
+        .collect();
+    files.sort_unstable();
+    Ok(files
+        .into_iter()
+        .filter_map(|(_, name)| summarize(&dir.join(name), cwd))
+        .take(limit.saturating_add(1))
+        .collect())
+}
+
 #[tauri::command]
 pub async fn list_sessions(
+    app: tauri::AppHandle,
     engine: tauri::State<'_, Engine>,
     profile: Profile,
     cwd: PathBuf,
     limit: usize,
+    after: Option<Cursor>,
 ) -> Result<Vec<Session>, String> {
-    let dir = engine.directory(profile, &cwd)?;
+    let dir = engine.directory(profile, &cwd);
     tokio::task::spawn_blocking(move || {
-        if !dir.is_dir() {
-            return Ok(Vec::new());
-        }
-        let mut files: Vec<_> = fs::read_dir(dir)
-            .map_err(|e| e.to_string())?
-            .flatten()
-            .filter_map(|entry| {
-                let file = entry.path();
-                if file.extension()? != "jsonl" {
-                    return None;
-                }
-                let modified = entry
-                    .metadata()
-                    .ok()?
-                    .modified()
-                    .ok()?
-                    .duration_since(UNIX_EPOCH)
-                    .ok()?
-                    .as_millis() as u64;
-                Some((modified, file))
-            })
-            .collect();
-        files.sort_by_key(|(time, _)| std::cmp::Reverse(*time));
-        Ok(files
-            .into_iter()
-            .filter_map(|(_, path)| summarize(&path, &cwd))
-            .take(limit.saturating_add(1))
-            .collect())
+        #[cfg(not(target_os = "android"))]
+        let dir = dir.or_else(|_| crate::pi::cold_directory(&app, profile, &cwd));
+        #[cfg(target_os = "android")]
+        let _ = app;
+        page(&dir?, &cwd, limit, after)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -218,6 +326,60 @@ pub async fn list_sessions(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn archive_keeps_only_the_selected_prefix_before_compaction() {
+        let mut reply = serde_json::json!({"data":{"leafId":"tail","entries":[
+            {"type":"message","id":"root","message":{"role":"user","content":"first"}},
+            {"type":"message","id":"other","parentId":"root","message":{"role":"assistant","content":"private branch"}},
+            {"type":"message","id":"s","parentId":"root","message":{"role":"system","content":"private system"}},
+            {"type":"message","id":"e","parentId":"s","message":{"role":"assistant","content":"edited out"}},
+            {"type":"context_edit","id":"edit","parentId":"e","targetId":"e","replacement":null},
+            {"type":"message","id":"kept","parentId":"edit","message":{"role":"user","content":"already in context"}},
+            {"type":"compaction","id":"compact","parentId":"kept","firstKeptEntryId":"kept"},
+            {"type":"message","id":"tail","parentId":"compact","message":{"role":"assistant","content":"new"}}
+        ]}});
+        let mut invalid = reply["data"].clone();
+        invalid["entries"][0]["parentId"] = "tail".into();
+        assert!(archived_messages(&mut invalid).is_none());
+        filter_archive(&mut reply);
+        assert_eq!(
+            reply["data"],
+            serde_json::json!({"messages":[{"role":"user","content":"first"}]})
+        );
+    }
+
+    #[test]
+    fn page_cursor_skips_foreign_sessions_and_handles_tied_times() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        for (file, cwd) in [("a", "one"), ("b", "two"), ("c", "one"), ("d", "one")] {
+            let path = dir.join(format!("{file}.jsonl"));
+            fs::write(
+                &path,
+                serde_json::json!({"type":"session", "id":file, "cwd":cwd}).to_string(),
+            )
+            .unwrap();
+            File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(1234567890))
+                .unwrap();
+        }
+        let cwd = Path::new("one");
+        let first = page(dir, cwd, 1, None).unwrap();
+        assert_eq!(first.len(), 2);
+        assert_eq!(first[0].file, "a.jsonl");
+        let cursor = Cursor {
+            file: first[0].file.clone(),
+            modified: first[0].modified,
+        };
+        let more = page(dir, cwd, 2, Some(cursor)).unwrap();
+        assert_eq!(more.len(), 2);
+        assert_eq!(more[0].file, "c.jsonl");
+        assert_eq!(more[1].file, "d.jsonl");
+    }
+
     #[test]
     fn sessions_belong_to_one_project() {
         let dir = tempfile::tempdir().unwrap();
@@ -230,6 +392,26 @@ mod tests {
         );
         assert!(resolve(dir.path(), "chat.jsonl", Path::new("b")).is_err());
         assert!(resolve(dir.path(), "../chat.jsonl", Path::new("a")).is_err());
+    }
+
+    #[test]
+    fn edited_first_prompt_names_the_active_branch_without_overriding_explicit_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("chat.jsonl");
+        let log = r#"{"type":"session","id":"test","cwd":"a"}
+{"type":"message","id":"s","parentId":null,"message":{"role":"system"}}
+{"type":"message","id":"a","parentId":"s","message":{"role":"user","content":"original"}}
+{"type":"message","id":"b","parentId":"s","message":{"role":"user","content":"replacement"}}
+{"type":"message","id":"c","parentId":"b","message":{"role":"user","content":"later"}}"#;
+        fs::write(&path, log).unwrap();
+        let name = || summarize(&path, Path::new("a")).unwrap().title;
+        assert_eq!(name(), "replacement");
+        fs::write(
+            &path,
+            format!("{log}\n{{\"type\":\"session_info\",\"name\":\"custom\"}}\n"),
+        )
+        .unwrap();
+        assert_eq!(name(), "custom");
     }
 
     #[test]

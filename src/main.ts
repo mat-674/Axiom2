@@ -6,7 +6,11 @@ import '@fontsource/ibm-plex-mono/400.css';
 import '@fontsource-variable/inter/index.css';
 import './styles.css';
 import App from './App.svelte';
+import { ws } from './lib/workspace.svelte.ts';
 
-// Suppress WebView's menu, not the sidebar's own right-click handlers.
-window.addEventListener('contextmenu', (event) => event.preventDefault(), true);
+// Android WebView needs the uncancelled event for its selection toolbar.
+// Sidebar rows handle their own menu on both platforms.
+window.addEventListener('contextmenu', (event) => {
+  if (!ws.runtimes.android) event.preventDefault();
+}, true);
 mount(App, { target: document.getElementById('app')! });

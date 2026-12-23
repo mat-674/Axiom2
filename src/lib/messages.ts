@@ -14,6 +14,7 @@ export interface Block {
 }
 export interface Message {
   role: string;
+  timestamp?: number;
   usage?: Usage;
   content?: string | Block[];
   display?: boolean;
@@ -48,6 +49,8 @@ export type Row = {
   kind: 'user' | 'assistant' | 'thinking' | 'tool' | 'error' | 'note';
   text: string;
   skill?: string;
+  timestamp?: number;
+  attached?: boolean;
   images?: string[];
   tool?: {
     id: string;
@@ -118,10 +121,17 @@ export class Transcript {
   }
 
   message(m: Message, historical = false) {
+    const stamp = Number.isSafeInteger(m.timestamp) ? { timestamp: m.timestamp } : {};
     if (m.role === 'assistant') {
       this.partial = [];
       const usage = m.usage?.totalTokens ? m.usage : this.usage?.live ? this.usage : undefined;
       this.usage = usage && { ...usage, live: false };
+      // A partial tool call from an API failure was never executed. Don't
+      // represent it as a running operation, or partial text as an answer.
+      if (m.stopReason === 'error') {
+        this.rows.push({ kind: 'error', text: m.errorMessage || 'Ошибка провайдера', ...stamp });
+        return;
+      }
       const blocks = Array.isArray(m.content) ? m.content : [{ type: 'text', text: content(m) }];
       const batch = `step:${this.step++}`;
       for (const b of blocks) {
@@ -136,8 +146,6 @@ export class Transcript {
           );
         }
       }
-      if (m.stopReason === 'error')
-        this.rows.push({ kind: 'error', text: m.errorMessage || 'Ошибка провайдера' });
       if (m.stopReason === 'aborted') this.rows.push({ kind: 'note', text: 'Ответ остановлен' });
     } else if (m.role === 'user') {
       const images: string[] = [];
@@ -154,7 +162,7 @@ export class Transcript {
             .join('\n')
         : content(m);
       this.usage = undefined;
-      this.rows.push({ kind: 'user', ...splitSkill(text), ...(images.length ? { images } : {}) });
+      this.rows.push({ kind: 'user', ...stamp, ...splitSkill(text), ...(images.length ? { images } : {}) });
     } else if (m.role === 'toolResult' && m.toolCallId) {
       this.tool({
         type: 'tool_execution_end',

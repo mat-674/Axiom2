@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
   import { Check, Download, GitBranch, LoaderCircle, Puzzle, RefreshCw, Trash2 } from '@lucide/svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { errorText } from '../lib/types.ts';
@@ -12,7 +12,14 @@
   let spec = $state('');
   let preview = $state('');
   let problem = $state('');
-  let activity = $state('');
+  const android = $derived(!!ws.runtimes.android);
+  const activity = $derived(ws.packageTask);
+  let disposed = false;
+  let parseTimer = 0;
+  onDestroy(() => {
+    disposed = true;
+    clearTimeout(parseTimer);
+  });
   let result = $state('');
   let loading = $state(true);
   const busy = $derived(loading || ws.busy || !!activity);
@@ -26,15 +33,23 @@
   async function load() {
     packages = await invoke<Package[]>('packages', { profile: ws.profile });
   }
-  onMount(() => {
-    load()
+  $effect(() => {
+    if (activity) return;
+    loading = true;
+    void load()
       .catch((e) => (problem = errorText(e)))
       .finally(() => (loading = false));
   });
 
-  async function parse(input: string) {
+  function inputChanged(input: string) {
+    clearTimeout(parseTimer);
     spec = input;
     preview = problem = result = '';
+    if (android) parseTimer = window.setTimeout(() => parse(input), 150);
+    else void parse(input);
+  }
+
+  async function parse(input: string) {
     if (!input.trim()) return;
     try {
       const source = await invoke<string>('parse_package', { input });
@@ -46,25 +61,28 @@
 
   async function change(action: Action, source: string) {
     if (busy || (action === 'install' && !canInstall)) return;
-    activity = { install: 'Установка', update: 'Обновление', remove: 'Удаление' }[action] + ' · ' + source;
+    ws.packageTask = { install: 'Установка', update: 'Обновление', remove: 'Удаление' }[action] + ' · ' + source;
     result = problem = '';
-    ws.changing = true;
+    if (!android) ws.changing = true;
     try {
       await invoke('change_package', { runtime: ws.runtime, profile: ws.profile, action, source });
       if (action === 'install') spec = preview = '';
-      await load();
-      ws.changing = false;
-      if (ws.cwd) {
-        activity = 'Загрузка команд Pi…';
+      result = { install: 'Пакет установлен', update: 'Пакет обновлён', remove: 'Пакет удалён' }[action];
+      if (android) {
+        ws.packagesChanged = ws.projects.some((p) => p.chats.some((c) => c.ready || c.connecting));
+        if (disposed) ws.notify(result + (ws.packagesChanged ? ' · Примените в разделе «Расширения»' : ''));
+      } else if (ws.cwd) {
+        ws.changing = false;
+        ws.packageTask = '';
         await ws.reload();
         if (ws.error) problem = ws.error;
       }
-      result = { install: 'Пакет установлен', update: 'Пакет обновлён', remove: 'Пакет удалён' }[action];
     } catch (e) {
       problem = errorText(e);
+      if (disposed) ws.notify(problem);
     } finally {
-      activity = '';
-      ws.changing = false;
+      ws.packageTask = '';
+      if (!android) ws.changing = false;
     }
   }
 
@@ -78,11 +96,15 @@
 </script>
 
 <p class="scope">
-  {ws.profileName} · {ws.profile === 'axiom'
-    ? 'Для всех проектов Axiom2'
-    : 'Изменения затронут и терминальный Pi'}
+  {android ? 'Alpine Linux · Для всех проектов на телефоне' : `${ws.profileName} · ${ws.profile === 'axiom' ? 'Для всех проектов Axiom2' : 'Изменения затронут и терминальный Pi'}`}
 </p>
-<div class="line">
+{#if ws.packagesChanged && android}
+  <div class="apply">
+    <p>Новые чаты уже используют изменения. Для открытых чатов перезапустите Pi, когда он закончит работу. Черновики сохранятся.</p>
+    <button class="secondary" disabled={busy} onclick={() => ws.reload()}><RefreshCw size={15} />Применить в чатах</button>
+  </div>
+{/if}
+<div class="line install">
   <textarea
     aria-label="Источник пакета"
     placeholder="Ссылка на GitHub, имя npm или команда установки"
@@ -90,7 +112,10 @@
     rows="1"
     value={spec}
     disabled={!!activity}
-    oninput={(event) => parse(event.currentTarget.value)}
+    autocapitalize="off"
+    autocorrect="off"
+    maxlength="512"
+    oninput={(event) => inputChanged(event.currentTarget.value)}
     onkeydown={(event) => {
       if (event.key === 'Enter' && !event.isComposing) {
         event.preventDefault();
@@ -104,6 +129,7 @@
 <div class="feedback" aria-live="polite">
   {#if activity}
     <div class="line"><LoaderCircle size={15} class="spin" /> {activity}</div>
+    {#if android}Можно закрыть настройки. Не останавливайте Linux.{/if}
   {:else if problem}
     <div role="alert" class="problem">{problem}</div>
   {:else if result}
@@ -156,7 +182,7 @@
         {#each commands as cmd}
           <button
             title={'Вставить в чат' + (cmd.description ? ' · ' + cmd.description : '')}
-            disabled={busy || !ws.ready}
+            disabled={busy || !ws.ready || ws.packagesChanged}
             onclick={() => insert(cmd.name)}
           >
             /{cmd.name}
@@ -177,8 +203,15 @@
 {/if}
 
 <style>
-  .scope {
-    margin-bottom: 14px;
+  .scope { margin-bottom: 14px; }
+  .apply { display: grid; gap: 12px; margin-bottom: 16px; padding: 14px; background: var(--tint); border-radius: var(--radius-panel); }
+  .apply p { margin: 0; }
+  @media (max-width: 720px), (pointer: coarse) and (max-width: 960px) {
+    .line.install { flex-direction: column; align-items: stretch; }
+    .install textarea { width: 100%; min-height: 66px; padding: 10px 12px; }
+    .install .primary { min-height: 46px; }
+    .package .ellipsis { white-space: normal; overflow-wrap: anywhere; }
+    .package .commands button { min-height: 40px; }
   }
   .line,
   .commands {

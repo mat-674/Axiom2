@@ -2,6 +2,11 @@
   "bundle": {
     "resources": {
       "runtime/pi/": "pi/",
+      "runtime/axiom-link.exe": "axiom-link.exe",
+      "runtime/cli-proxy-api.exe": "cli-proxy-api.exe",
+      "runtime/cliproxy-licenses.txt": "cliproxy-licenses.txt",
+      "runtime/link-licenses.txt": "link-licenses.txt",
+      "runtime/link-sources/": "link-sources/",
       "../LICENSE": "LICENSE.txt",
       "PI-LICENSE.txt": "pi/LICENSE.txt",
       "../dist/frontend-licenses.md": "frontend-licenses.md"

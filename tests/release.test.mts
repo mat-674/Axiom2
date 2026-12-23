@@ -53,6 +53,18 @@ test('release signer binds repository, version, Windows installer size and diges
     env.GITHUB_REF_NAME = 'v1.2.4';
     assert.throws(sign, /stable vX.Y.Z/);
     env.GITHUB_REF_NAME = 'v1.2.3';
+    const pem = env.AXIOM2_UPDATE_PRIVATE_KEY;
+    env.AXIOM2_UPDATE_PRIVATE_KEY = '';
+    assert.throws(sign, /Missing AXIOM2_UPDATE_PRIVATE_KEY/);
+    env.AXIOM2_UPDATE_PRIVATE_KEY = 'not-a-real-secret';
+    assert.throws(sign, (error: Error) => {
+      assert.match(error.message, /Invalid AXIOM2_UPDATE_PRIVATE_KEY/);
+      assert.doesNotMatch(error.message, /not-a-real-secret/);
+      return true;
+    });
+    env.AXIOM2_UPDATE_PRIVATE_KEY = pem.replaceAll('\n', '\\n');
+    sign();
+    assert.deepEqual(readFileSync(join(dir, name + '.sig')), signature);
     env.AXIOM2_UPDATE_PUBLIC_KEY = Buffer.alloc(32).toString('base64');
     assert.throws(sign, /does not match/);
   } finally {

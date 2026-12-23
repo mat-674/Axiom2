@@ -1,0 +1,21 @@
+Axiom2 for Android · development build, not for redistribution
+
+QEMU 11.1.2 (GPL-2.0) and libslirp (4.7.0.56-26be8) are extracted from
+Podroid v1.3.0 without further changes. No Podroid UI, bridge or disk is used.
+Android port, patches and build instructions (Podroid is GPL-2.0):
+https://github.com/ExTV/Podroid/tree/v1.3.0
+https://github.com/ExTV/Podroid/blob/v1.3.0/Dockerfile
+https://download.qemu.org/qemu-11.1.2.tar.xz
+https://gitlab.freedesktop.org/slirp/libslirp/-/tree/26be815b86e8d49add8c9a8b320239b9594ff03d
+See QEMU.txt, GPL-2.0.txt, LGPL-2.1.txt and libslirp.txt.
+
+The Linux kernel, modules, Alpine 3.23.8 aarch64 base and initramfs tools
+come from https://dl-cdn.alpinelinux.org/alpine/v3.23/. See alpine-packages.txt
+for the Aports revisions, package versions and license identifiers. Additional
+tools including Pi 1.10.0 are downloaded in the guest on first local boot.
+The guest bridge is built from link/guest; see link-licenses.txt for Go notices.
+
+This component inventory and the upstream references do not constitute a
+corresponding-source distribution or a written source offer. Before publishing
+binaries, prepare the matching sources, build scripts and complete third-party
+notices as described in docs/devices.md.

@@ -28,15 +28,17 @@ const sentinel = join(dest, 'мой файл.txt');
 let child, browser, page;
 const btn = (name) => page.getByRole('button', { name, exact: true });
 const shot = (name) => page.screenshot({ path: resolve(`.tmp/installer-${name}.png`) });
-async function start() {
+async function start({ maintenance = false } = {}) {
   const server = createServer().listen(0, '127.0.0.1');
   await once(server, 'listening');
   const port = server.address().port;
   server.close();
-  child = spawn(exe, [], {
+  child = spawn(exe, maintenance ? ['/Maintenance'] : [], {
     stdio: 'ignore',
     env: {
       ...process.env,
+      AXIOM2_UPDATE_FROM: '',
+      AXIOM2_DATA_DIR: join(base, 'data'),
       PI_CODING_AGENT_DIR: join(base, 'pi-profile'),
       PI_OFFLINE: '1',
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port} --remote-debugging-address=127.0.0.1`,
@@ -142,12 +144,53 @@ try {
   writeFileSync(sentinel, 'keep');
   unlinkSync(join(dest, 'pi/README.md'));
   await start();
+  const picker = page.locator('#destination');
+  const checkUpdate = async () => {
+    await page.locator('.update-controls .primary:enabled').waitFor();
+    assert.ok(await picker.isEditable());
+    assert.ok(await btn('Обзор…').isEnabled());
+    assert.ok(await btn('Обновить').isEnabled());
+    assert.ok(await btn('Отменить').isEnabled());
+    assert.equal(await page.getByRole('checkbox').count(), 0);
+    assert.equal(await page.getByRole('progressbar').getAttribute('aria-valuenow'), '0');
+    assert.equal(await page.getByRole('alert').count(), 0);
+  };
+  assert.equal(await picker.inputValue(), dest);
+  await checkUpdate();
+  await shot('update');
+  const other = dest + '2';
+  await picker.press('End');
+  await picker.press('2');
+  await page.getByText(/сначала удалите прежнюю копию/).waitFor();
+  assert.ok(await picker.evaluate((el) => el === document.activeElement));
+  assert.equal(await picker.inputValue(), other);
+  assert.equal(await page.getByRole('checkbox').count(), 2);
+  assert.equal(await page.getByRole('progressbar').count(), 0);
+  assert.ok(await btn('Установить').isDisabled());
+  await shot('other-path');
+  await btn('Удалить прежнюю копию…').click();
+  await page.getByText(dest, { exact: true }).waitFor();
+  await btn('Назад').click();
+  assert.equal(await picker.inputValue(), other);
+  await picker.fill(base);
+  await page.getByText(/Папка не пуста/).waitFor();
+  await picker.fill(dest.toUpperCase() + '\\');
+  await checkUpdate();
+  await picker.fill(other);
+  await btn('К установленной копии').click();
+  assert.equal(await picker.inputValue(), dest);
+  await checkUpdate();
+  assert.ok(!existsSync(other));
+  await btn('Отменить').click();
+  await close();
+  assert.ok(!existsSync(join(dest, 'pi/README.md')));
+  await start({ maintenance: true });
   assert.equal(await page.locator('#destination').inputValue(), dest);
   await shot('repair');
   await finish('Восстановить');
   assert.ok(existsSync(join(dest, 'pi/README.md')));
-  console.log('OK · restored missing resource');
-  await start();
+  console.log('OK · editable update path, install/update round trip, cancel, /Maintenance repair');
+  await start({ maintenance: true });
   assert.equal(await page.locator('#destination').inputValue(), dest);
   await btn('Удалить…').click();
   await shot('remove');

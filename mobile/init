@@ -1,0 +1,80 @@
+#!/bin/sh
+# Alpine initramfs. Never reformat an existing or unrecognised disk.
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+mount -t devtmpfs devtmpfs /dev
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+exec </dev/console >/dev/console 2>&1
+fail() { echo "Axiom: $*"; /bridge "$*"; sync; poweroff -f; sleep 60; }
+for mod in /modules/*; do insmod "$mod" || echo "Module: $mod"; done
+for i in $(seq 1 50); do
+  for port in /dev/vport*p*; do [ -c "$port" ] && ln -sf "$port" /dev/axiom; done
+  [ -b /dev/vda ] && [ -c /dev/axiom ] && break; sleep .1
+done
+[ -c /dev/axiom ] || fail 'No virtio port'
+[ -b /dev/vda ] || fail 'No virtual disk'
+/bridge disk
+mkdir -p /vm
+if ! mount -t ext4 /dev/vda /vm; then
+  grep -qw axiom.new /proc/cmdline || fail 'Cannot mount the existing disk'
+  head -c 4096 /dev/zero >/tmp/zero
+  head -c 4096 /dev/vda | cmp - /tmp/zero || fail 'Disk is not empty'
+  mke2fs -q -t ext4 -F /dev/vda || fail 'Cannot format the disk'
+  mount -t ext4 /dev/vda /vm || fail 'Cannot mount the disk'
+fi
+if [ ! -e /vm/.alpine ]; then
+  /bridge alpine
+  tar -xzf /root.tar.gz -C /vm || fail 'Alpine extraction failed'
+  touch /vm/.alpine
+fi
+mkdir -p /vm/dev /vm/sys /vm/proc /vm/work /vm/tmp /dev/pts
+mount -t devpts devpts /dev/pts
+mount --bind /dev /vm/dev
+mount --bind /dev/pts /vm/dev/pts
+mount --bind /sys /vm/sys
+mount --bind /proc /vm/proc
+if grep -qw axiom.share /proc/cmdline; then
+  mount -t 9p -o trans=virtio,version=9p2000.L,msize=131072,cache=none axiom /vm/work || fail 'Cannot mount workspace'
+fi
+ip link set lo up
+ip link set eth0 up
+# Keep the guest LAN distinct from Android's 10.0.2.x emulator network.
+ip addr add 192.0.2.15/24 dev eth0
+ip route add default via 192.0.2.2
+: >/vm/etc/resolv.conf
+for arg in $(cat /proc/cmdline); do
+  case "$arg" in axiom.dns=*) echo "nameserver ${arg#axiom.dns=}" >>/vm/etc/resolv.conf ;; esac
+done
+[ -s /vm/etc/resolv.conf ] || echo 'nameserver 192.0.2.3' >/vm/etc/resolv.conf
+cp /bridge /vm/usr/local/bin/axiom-bridge || fail 'Cannot install the guest bridge'
+if [ ! -e /vm/.pi-1.10.0 ]; then
+  chroot /vm /usr/local/bin/axiom-bridge apk || fail 'Alpine: проверьте интернет, DNS и свободное место. Повторите установку.'
+  mkdir -p /vm/opt/axiom-pi
+  cp /package*.json /vm/opt/axiom-pi/ || fail 'Не удалось подготовить установку Pi'
+  chroot /vm /usr/local/bin/axiom-bridge npm "$(cat /package-count)" || fail 'npm: не удалось установить Pi. Проверьте доступ к registry.npmjs.org и свободное место.'
+  /bridge verify
+  ln -sf /opt/axiom-pi/node_modules/.bin/pi /vm/usr/local/bin/pi || fail 'Не удалось создать команду Pi'
+  chroot /vm pi --version || fail 'Не удалось запустить Pi. Повторите установку.'
+  rm -rf /vm/opt/axiom-pi/.npm
+  sync
+  touch /vm/.pi-1.10.0 || fail 'Не удалось сохранить установку Pi'
+  sync
+fi
+/bridge profile
+chroot /vm /bin/sh -c 'command -v pi >/dev/null' || fail 'Pi не найден на диске. Переустановите образ.'
+# Keep credentials off the persistent guest disk. Recreate this directory
+# after every boot, before any agent, terminal or project code can run.
+mkdir -p /vm/root/.pi/agent
+mount -t tmpfs -o size=32m,mode=0700 tmpfs /vm/root/.pi/agent || fail 'Cannot mount Pi profile'
+# Only installed code lives on ext4. Keep auth, model credentials and the
+# extension runtime in RAM; the bridge restores just the package declarations.
+for sub in npm git; do
+  mkdir -p /vm/opt/axiom-packages/$sub /vm/root/.pi/agent/$sub
+  mount --bind /vm/opt/axiom-packages/$sub /vm/root/.pi/agent/$sub || fail 'Cannot mount Pi packages'
+done
+mkdir -p /vm/root/.pi/agent/extensions
+cp /axiom-compaction.js /axiom-chat.js /axiom-proxy.js /vm/root/.pi/agent/extensions/ || fail 'Cannot install Pi extensions'
+export AXIOM2_BUILTIN_COMPACTION=1
+chroot /vm /usr/local/bin/axiom-bridge || fail 'Guest bridge stopped'
+sync
+poweroff -f

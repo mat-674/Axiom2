@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app_update;
+mod cliproxy;
+mod link;
 mod mcp;
 mod package_source;
 mod pi;
@@ -56,7 +58,10 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(pi::Engine::default())
+        .manage(cliproxy::Proxy::default())
+        .manage(link::Link::default())
         .manage(terminal::Terminals::default())
+        .manage(app_update::Downloads::default())
         .on_page_load(|view, load| {
             if matches!(load.event(), tauri::webview::PageLoadEvent::Started) {
                 view.state::<terminal::Terminals>().close_all();
@@ -65,6 +70,11 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             open_web_link,
+            cliproxy::proxy_control,
+            link::start_link,
+            link::import_project,
+            link::dismiss_copy,
+            link::link_command,
             terminal::terminal_shells,
             terminal::terminal_open,
             terminal::terminal_read,
@@ -77,9 +87,11 @@ fn main() {
             app_update::app_update_source,
             app_update::check_app_update,
             app_update::install_app_update,
+            app_update::cancel_app_update,
             runtime::check_pi_update,
             runtime::install_pi_update,
             runtime::rollback_pi,
+            pi::check_project_folder,
             pi::start_pi,
             pi::stop_pi,
             pi::stop_all_pi,
@@ -104,6 +116,7 @@ fn main() {
             if let tauri::RunEvent::Exit = event {
                 app.state::<terminal::Terminals>().close_all();
                 tauri::async_runtime::block_on(app.state::<pi::Engine>().stop());
+                tauri::async_runtime::block_on(app.state::<cliproxy::Proxy>().stop());
             }
         });
 }

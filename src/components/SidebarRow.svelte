@@ -12,6 +12,8 @@
   import { ws, type Entry, type Project } from '../lib/workspace.svelte.ts';
   import { basename } from '../lib/types.ts';
   import Modal from './Modal.svelte';
+  import ProjectActions from './ProjectActions.svelte';
+  import { devices as link, finished, transferProgress } from '../lib/devices.svelte.ts';
 
   let {
     path,
@@ -19,6 +21,7 @@
     entry,
     onclick,
     onremove,
+    manage,
     children,
   }: {
     path: string;
@@ -26,6 +29,7 @@
     entry?: Entry;
     onclick: () => void;
     onremove?: () => void;
+    manage?: () => void;
     children: Snippet;
   } = $props();
   const folder = $derived(!entry);
@@ -43,9 +47,12 @@
   );
   // Hold the exact revision the user saw, even when another chat finishes and refreshes the list.
   let pending = $state.raw<Entry | string>();
+  let actions = $state(false);
+  const transfer = $derived(folder && link.transfers.find((t) => t.project === path && !finished(t)));
   function open(event: Event) {
     event.preventDefault();
-    if (!blocked) pending = entry ?? path;
+    if (folder && event.type !== 'keydown') actions = true;
+    else if (!blocked) pending = entry ?? path;
   }
   function confirm() {
     const target = pending;
@@ -75,6 +82,7 @@
     }}
   >
     {@render children()}
+    {#if transfer}<small class="sending" title={transfer.status}>{transfer.size ? `${transferProgress(transfer)}%` : '…'}</small>{/if}
     {#if indicator}
       <span
         class="activity"
@@ -101,13 +109,13 @@
     <button
       class="more icon"
       aria-haspopup="dialog"
-      aria-label={`${label}: ${folder ? basename(title) : title}`}
-      title={blocked
+      aria-label={folder ? `Действия проекта: ${basename(title)}` : `${label}: ${title}`}
+      title={folder ? 'Действия проекта' : blocked
         ? ws.indexing === path
           ? 'Дождитесь окончания индексации'
           : 'Дождитесь завершения работы Pi'
         : label}
-      disabled={blocked}
+      disabled={!folder && blocked}
       onclick={open}
       oncontextmenu={open}
     >
@@ -116,6 +124,11 @@
   {/if}
 </div>
 
+{#if actions && folder}
+  <ProjectActions {path} {project} blocked={!!blocked} close={() => (actions = false)}
+    manage={() => { actions = false; manage?.(); }}
+    remove={() => { actions = false; pending = path; }} />
+{/if}
 {#if pending !== undefined}
   <Modal {label} close={() => (pending = undefined)}>
     <div class="remove">
@@ -161,6 +174,7 @@
   .sidebar-row > button:first-child {
     padding-right: 33px;
   }
+  .sending { color: var(--rail-accent); font-variant-numeric: tabular-nums; }
   .activity {
     display: inline-flex;
     color: var(--rail-accent);

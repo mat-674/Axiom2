@@ -23,6 +23,10 @@ export type Model = {
   compat?: Record<string, unknown>;
 };
 export type LiveModel = Model & { provider: string; api: string };
+// The live composer only needs the selected model, not the provider editor's catalog.
+export function levelName(model: Model | undefined, level: string) {
+  return model?.thinkingLevelMap?.[level as ThinkingLevel] || level;
+}
 export type Provider = {
   id?: string;
   name: string;
@@ -41,6 +45,15 @@ export type Command = {
 export type Runtime = 'system' | 'bundled';
 export type Profile = 'axiom' | 'shared';
 export type Runtimes = {
+  android?: boolean;
+  client?: boolean;
+  starting?: boolean;
+  stopping?: boolean;
+  status?: string;
+  image?: 'absent' | 'partial' | 'installed';
+  diskBytes?: number;
+  done?: number;
+  total?: number;
   system: boolean;
   bundled: boolean;
   version?: string;

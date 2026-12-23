@@ -1,7 +1,7 @@
 //! The UI is the same executable, extracted to NSIS's private temporary directory.
 //! No Pi engine, profile access or installer commands in the regular desktop window.
 use semver::Version;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     env, fs, io,
     os::windows::{ffi::OsStrExt, fs::MetadataExt},
@@ -16,7 +16,9 @@ use windows_sys::{
     Win32::{
         Foundation::{CloseHandle, ERROR_CANCELLED, WAIT_OBJECT_0},
         Storage::FileSystem::{GetDiskFreeSpaceExW, FILE_ATTRIBUTE_REPARSE_POINT},
-        System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE},
+        System::Threading::{
+            GetExitCodeProcess, OpenProcess, WaitForSingleObject, INFINITE, PROCESS_SYNCHRONIZE,
+        },
         UI::Shell::{
             ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
         },
@@ -28,10 +30,15 @@ const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Axiom2";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const CHANGED: &str = "Установка изменилась. Обновите сведения и попробуйте ещё раз.";
 const BUSY: &str = "Другая установка уже выполняется.";
+const WIZARD: (f64, f64) = (660., 580.);
+const UPDATE: (f64, f64) = (552., 204.);
 
 pub struct Installer {
     package: PathBuf,
     size_mb: u64,
+    maintenance: bool,
+    update: Option<Installation>,
+    resume: Option<u32>,
     // While held, do not allow a second operation or closing the wizard.
     installed: Mutex<Option<PathBuf>>,
 }
@@ -45,12 +52,27 @@ impl Installer {
         }
         let package = PathBuf::from(args.next()?);
         let kb = args.next()?.to_str()?.parse::<u64>().ok()?;
-        (package.is_absolute()
-            && package.is_file()
-            && package.extension()?.eq_ignore_ascii_case("exe"))
-        .then(|| Self {
+        if !package.is_absolute()
+            || !package.is_file()
+            || !package.extension()?.eq_ignore_ascii_case("exe")
+        {
+            return None;
+        }
+        let maintenance = args.next().is_some_and(|s| s == "--maintenance");
+        let update = if maintenance {
+            None
+        } else {
+            installations().ok().and_then(update_target)
+        };
+        let resume = update
+            .as_ref()
+            .and_then(|copy| resume_from(copy, &env::var("AXIOM2_UPDATE_FROM").ok()?));
+        Some(Self {
             package,
             size_mb: kb.div_ceil(1024),
+            maintenance,
+            update,
+            resume,
             installed: Mutex::new(None),
         })
     }
@@ -59,10 +81,20 @@ impl Installer {
         let config = context.config_mut();
         let window = &mut config.app.windows[0];
         window.label = "wizard".into();
-        window.url = tauri::WebviewUrl::App("setup.html".into());
-        window.title = "Установка Axiom2".into();
-        window.width = 660.;
-        window.height = 544.;
+        if self.resume.is_some() {
+            // Only an upgrade handed off by the registered app skips the directory picker.
+            window.url = tauri::WebviewUrl::App("setup.html#resume".into());
+            window.title = "Обновление Axiom2".into();
+            (window.width, window.height) = (344., 124.);
+        } else {
+            window.url = tauri::WebviewUrl::App("setup.html".into());
+            window.title = "Установка Axiom2".into();
+            (window.width, window.height) = if self.update.is_some() {
+                UPDATE
+            } else {
+                WIZARD
+            };
+        }
         window.min_width = None;
         window.min_height = None;
         window.resizable = false;
@@ -76,7 +108,9 @@ impl Installer {
             .manage(self)
             .invoke_handler(tauri::generate_handler![
                 setup_info,
+                setup_layout,
                 setup_check,
+                setup_update,
                 setup_install,
                 setup_remove,
                 setup_launch
@@ -93,13 +127,15 @@ impl Installer {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, PartialEq)]
 struct Installation {
     machine: bool,
     path: String,
     version: String,
     action: &'static str,
     removable: bool,
+    present: bool,
+    client: bool,
 }
 
 fn action(version: &str) -> &'static str {
@@ -139,9 +175,33 @@ fn installation(machine: bool) -> Result<Option<Installation>, String> {
         machine,
         action: if known { action(&version) } else { "unknown" },
         removable: known && uninstall.is_file(),
+        present: known && Path::new(&path).join("axiom2.exe").is_file(),
+        client: value("ClientOnly") == "1",
         path,
         version,
     }))
+}
+
+fn installations() -> Result<Vec<Installation>, String> {
+    Ok([installation(false)?, installation(true)?]
+        .into_iter()
+        .flatten()
+        .collect())
+}
+
+fn update_target(copies: Vec<Installation>) -> Option<Installation> {
+    // Development builds can replace another build of the same version.
+    let [copy]: [Installation; 1] = copies.try_into().ok()?;
+    (copy.present && matches!(copy.action, "upgrade" | "repair")).then_some(copy)
+}
+
+fn resume_from(copy: &Installation, origin: &str) -> Option<u32> {
+    // A portable client must never silently update a different, registered copy.
+    let (pid, exe) = origin.split_once('|')?;
+    if copy.action != "upgrade" || Path::new(exe) != Path::new(&copy.path).join("axiom2.exe") {
+        return None;
+    }
+    pid.parse().ok().filter(|&id| id != 0)
 }
 
 #[derive(Serialize)]
@@ -151,6 +211,7 @@ struct Info {
     size_mb: u64,
     user_path: PathBuf,
     machine_path: PathBuf,
+    maintenance: bool,
     copies: Vec<Installation>,
 }
 
@@ -169,11 +230,18 @@ fn setup_info(state: State<'_, Installer>) -> Result<Info, String> {
             .ok_or("Не найдена папка LocalAppData")?
             .join("Axiom2"),
         machine_path: program_files().join("Axiom2"),
-        copies: [installation(false)?, installation(true)?]
-            .into_iter()
-            .flatten()
-            .collect(),
+        maintenance: state.maintenance,
+        copies: installations()?,
     })
+}
+
+#[tauri::command]
+fn setup_layout(window: tauri::Window, compact: bool) -> Result<(), String> {
+    let (width, height) = if compact { UPDATE } else { WIZARD };
+    window
+        .set_size(tauri::LogicalSize::new(width, height))
+        .and_then(|_| window.center())
+        .map_err(|e| e.to_string())
 }
 
 fn valid_path(path: &str) -> bool {
@@ -211,16 +279,18 @@ fn check(path: &str, machine: bool, repair: bool, size_mb: u64) -> Result<u64, S
             program_files().display()
         ));
     }
-    if installation(!machine)?.is_some() {
-        return Err("Сначала удалите копию, установленную в другом режиме.".into());
-    }
-    match installation(machine)? {
-        Some(existing)
-            if repair
-                && path == existing.path
-                && matches!(existing.action, "upgrade" | "repair") => {}
-        None if !repair => {}
-        _ => return Err(CHANGED.into()),
+    let copies = installations()?;
+    if repair {
+        let [existing] = copies.as_slice() else {
+            return Err(CHANGED.into());
+        };
+        if existing.machine != machine
+            || existing.path != path
+            || !matches!(existing.action, "upgrade" | "repair")
+            || !(existing.present || existing.removable)
+        {
+            return Err(CHANGED.into());
+        }
     }
     let target = Path::new(path);
     let mut disk = None;
@@ -269,6 +339,11 @@ fn check(path: &str, machine: bool, repair: bool, size_mb: u64) -> Result<u64, S
         return Err(format!(
             "Не хватает места: нужно {size_mb} МБ, свободно {mb} МБ."
         ));
+    }
+    if !repair && !copies.is_empty() {
+        return Err(
+            "Чтобы установить Axiom2 в другую папку, сначала удалите прежнюю копию.".into(),
+        );
     }
     Ok(mb)
 }
@@ -335,6 +410,66 @@ fn execute(file: &Path, args: &str, machine: bool) -> Result<(), String> {
     .into())
 }
 
+#[derive(Deserialize)]
+struct UpdateSelection {
+    path: String,
+    machine: bool,
+    version: String,
+    client: bool,
+}
+
+impl UpdateSelection {
+    fn matches(&self, copy: &Installation) -> bool {
+        self.path == copy.path
+            && self.machine == copy.machine
+            && self.version == copy.version
+            && self.client == copy.client
+    }
+}
+
+#[tauri::command]
+async fn setup_update(
+    state: State<'_, Installer>,
+    copy: Option<UpdateSelection>,
+) -> Result<(), String> {
+    if state.maintenance {
+        return Err(CHANGED.into());
+    }
+    // Derive the writer's path and options from a fresh registration. The selection
+    // is only a guard against updating a different copy than the one shown.
+    let current = update_target(installations()?).ok_or(CHANGED)?;
+    if let Some(pid) = state.resume {
+        if state.update.as_ref() != Some(&current) {
+            return Err(CHANGED.into());
+        }
+        // The previous client may still be shutting down Pi. Wait, never terminate it.
+        // SAFETY: OpenProcess returns a new handle or NULL if the client already exited.
+        unsafe {
+            let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+            if !process.is_null() {
+                let result = WaitForSingleObject(process, 15_000);
+                CloseHandle(process);
+                if result != WAIT_OBJECT_0 {
+                    return Err("Закройте Axiom2 и повторите попытку.".into());
+                }
+            }
+        }
+        if installation(current.machine)?.as_ref() != Some(&current) {
+            return Err(CHANGED.into());
+        }
+    } else if !copy.is_some_and(|selection| selection.matches(&current)) {
+        return Err(CHANGED.into());
+    }
+    install(
+        &state,
+        &current.path,
+        current.machine,
+        true,
+        false,
+        current.client,
+    )
+}
+
 #[tauri::command]
 async fn setup_install(
     state: State<'_, Installer>,
@@ -342,9 +477,28 @@ async fn setup_install(
     machine: bool,
     repair: bool,
     desktop: bool,
+    client: Option<bool>,
+) -> Result<(), String> {
+    install(
+        &state,
+        &path,
+        machine,
+        repair,
+        desktop,
+        client.unwrap_or(false),
+    )
+}
+
+fn install(
+    state: &Installer,
+    path: &str,
+    machine: bool,
+    repair: bool,
+    desktop: bool,
+    client: bool,
 ) -> Result<(), String> {
     let mut installed = state.installed.try_lock().map_err(|_| BUSY)?;
-    check(&path, machine, repair, state.size_mb)?;
+    check(path, machine, repair, state.size_mb)?;
     let mut args = String::from("/S");
     if machine {
         args.push_str(" /AllUsers");
@@ -355,10 +509,12 @@ async fn setup_install(
     if desktop {
         args.push_str(" /Desktop");
     }
+    args.push_str(if client { " /ClientOnly" } else { " /WithPi" });
     execute(&state.package, &format!("{args} /D={path}"), machine)?;
     let dir = PathBuf::from(path);
     if !dir.join("axiom2.exe").is_file()
-        || !dir.join("pi/pi.exe").is_file()
+        || !dir.join("axiom-link.exe").is_file()
+        || dir.join("pi/pi.exe").is_file() == client
         || !dir.join("uninstall.exe").is_file()
     {
         return Err("Файлы установки неполны. Повторите установку.".into());
@@ -396,6 +552,7 @@ fn setup_launch(state: State<'_, Installer>) -> Result<(), String> {
     let installed = state.installed.try_lock().map_err(|_| BUSY)?;
     let dir = installed.as_ref().ok_or(CHANGED)?;
     Command::new(dir.join("axiom2.exe"))
+        .env_remove("AXIOM2_UPDATE_FROM")
         .current_dir(dir)
         .spawn()
         .map_err(|e| e.to_string())?;
@@ -421,6 +578,47 @@ mod tests {
         ] {
             assert!(!valid_path(path), "{path}");
         }
+    }
+
+    #[test]
+    fn compact_updates_require_one_recognized_target() {
+        let copy = |action| Installation {
+            machine: false,
+            path: r"C:\Apps\Axiom 2".into(),
+            version: "0.0.1".into(),
+            action,
+            removable: true,
+            present: true,
+            client: true,
+        };
+        assert!(update_target(vec![]).is_none());
+        assert!(update_target(vec![copy("newer")]).is_none());
+        assert!(update_target(vec![copy("unknown")]).is_none());
+        let mut missing = copy("repair");
+        missing.present = false;
+        assert!(update_target(vec![missing]).is_none());
+        assert!(update_target(vec![copy("repair"), copy("upgrade")]).is_none());
+        let repair = update_target(vec![copy("repair")]).unwrap();
+        let upgrade = update_target(vec![copy("upgrade")]).unwrap();
+        assert!(repair.client && upgrade.client);
+        let selected = UpdateSelection {
+            path: repair.path.clone(),
+            machine: repair.machine,
+            version: repair.version.clone(),
+            client: repair.client,
+        };
+        assert!(selected.matches(&repair));
+        let mut changed = copy("repair");
+        changed.path.push('2');
+        assert!(!selected.matches(&changed));
+        changed = copy("repair");
+        changed.client = false;
+        assert!(!selected.matches(&changed));
+        let from = r"101|C:\Apps\Axiom 2\axiom2.exe";
+        assert_eq!(resume_from(&upgrade, from), Some(101));
+        assert_eq!(resume_from(&repair, from), None);
+        assert_eq!(resume_from(&upgrade, r"101|D:\Portable\axiom2.exe"), None);
+        assert_eq!(resume_from(&upgrade, ""), None);
     }
 
     #[test]

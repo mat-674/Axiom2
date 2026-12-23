@@ -117,8 +117,8 @@ impl Store {
         Ok(())
     }
     async fn activate(&self, dir: &Path, version: &Version) -> Result<Option<PathBuf>> {
-        let old = self.active()?;
-        if version <= &old.version {
+        let old = self.active().ok();
+        if old.as_ref().is_some_and(|build| version <= &build.version) {
             return Err("Уже установлена эта или более новая версия Pi.".into());
         }
         // Windows may keep the directory of a recently launched executable locked.
@@ -126,6 +126,7 @@ impl Store {
         let id = Uuid::new_v4();
         let target = self.root.join(id.to_string());
         fs::rename(dir, &target).map_err(|e| format!("Размещение Pi: {e}"))?;
+        let previous = old.and_then(|build| build.id);
         let obsolete = self.selection().previous;
         let result = async {
             let build = Build::read(target.clone(), Some(id))
@@ -134,7 +135,7 @@ impl Store {
             probe(&build, &self.root)
                 .await
                 .map_err(|e| format!("Проверка Pi: {e}"))?;
-            self.select(Some(id), old.id)
+            self.select(Some(id), previous)
                 .map_err(|e| format!("Активация Pi: {e}"))
         }
         .await;
@@ -144,7 +145,7 @@ impl Store {
         }
         // Only a superseded managed version can become eligible for cleanup.
         Ok(obsolete
-            .filter(|v| Some(*v) != old.id)
+            .filter(|v| Some(*v) != previous)
             .map(|id| self.root.join(id.to_string())))
     }
     async fn rollback(&self) -> Result<()> {
@@ -382,9 +383,11 @@ async fn probe(build: &Build, root: &Path) -> Result<()> {
 
 #[tauri::command]
 pub async fn check_pi_update(app: AppHandle) -> Result<Option<String>> {
-    let current = Store::new(&app)?.active()?.version;
+    let current = Store::new(&app)?.active().ok();
     let latest = latest(&client()?).await?.version;
-    Ok((latest > current).then(|| latest.to_string()))
+    Ok(current
+        .is_none_or(|build| latest > build.version)
+        .then(|| latest.to_string()))
 }
 
 #[tauri::command]
@@ -397,7 +400,11 @@ pub async fn install_pi_update(
     let _guard = store.lock()?;
     let client = client()?;
     let asset = latest(&client).await?;
-    if asset.version.to_string() != version || asset.version <= store.active()?.version {
+    if asset.version.to_string() != version
+        || store
+            .active()
+            .is_ok_and(|build| asset.version <= build.version)
+    {
         return Err("Версия изменилась. Проверьте обновления заново.".into());
     }
     let stage = tempdir_in(&store.root).map_err(error)?;
@@ -473,13 +480,8 @@ mod tests {
             factory: tmp.path().join("factory"),
         };
         let _lock = store.lock().unwrap();
-        fs::create_dir(&store.factory).unwrap();
-        fs::write(store.factory.join("pi.exe"), b"fixture").unwrap();
-        fs::write(
-            store.factory.join("package.json"),
-            br#"{"name":"@earendil-works/pi-coding-agent","version":"1.0.0"}"#,
-        )
-        .unwrap();
+        // A client-only install has neither a factory nor a managed build.
+        assert!(store.active().is_err());
         let dir = store.root.join("release");
         unpack(
             Path::new("runtime/pi-1.10.0.zip"),
@@ -492,6 +494,17 @@ mod tests {
             .await
             .unwrap()
             .is_none());
+        assert_eq!(store.active().unwrap().version, Version::new(1, 10, 0));
+        assert!(store.previous().is_none());
+        // Adding a factory image later must not hide a newer managed build.
+        fs::create_dir(&store.factory).unwrap();
+        fs::write(store.factory.join("pi.exe"), b"fixture").unwrap();
+        fs::write(
+            store.factory.join("package.json"),
+            br#"{"name":"@earendil-works/pi-coding-agent","version":"1.0.0"}"#,
+        )
+        .unwrap();
+        assert_eq!(store.previous().unwrap().version, Version::new(1, 0, 0));
         assert_eq!(store.active().unwrap().version, Version::new(1, 10, 0));
     }
 

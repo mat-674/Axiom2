@@ -132,7 +132,7 @@ fn owned(id: &str) -> bool {
         .is_some_and(|s| s.len() == 36 && Uuid::parse_str(s).is_ok())
 }
 
-fn endpoint(text: &str) -> Result<Url> {
+pub(crate) fn endpoint(text: &str) -> Result<Url> {
     let url = Url::parse(text.trim()).map_err(|_| "Укажите полный Base URL с протоколом")?;
     let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
     if !(url.scheme() == "https" || (local && url.scheme() == "http"))

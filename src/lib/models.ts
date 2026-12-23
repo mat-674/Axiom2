@@ -29,6 +29,4 @@ export function setLevel(model: Model, level: ThinkingLevel, value: string | nul
   } else map[level] = value;
 }
 
-export function levelName(model: Model | undefined, level: string) {
-  return model?.thinkingLevelMap?.[level as ThinkingLevel] || level;
-}
+export { levelName } from './types.ts';

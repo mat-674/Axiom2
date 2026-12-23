@@ -14,7 +14,7 @@
   import { levelEnabled, modelSource, newModel, setLevel } from '../lib/models.ts';
   import { ws } from '../lib/workspace.svelte.ts';
 
-  let { original, back, changed }: { original: Provider; back: () => void; changed: () => Promise<void> } =
+  let { original, back, changed }: { original: Provider; back: () => void; changed: (added?: string) => Promise<void> } =
     $props();
   const copy = () => structuredClone(original);
   let form = $state<Provider>(copy());
@@ -22,13 +22,23 @@
   let clear = $state(false);
   let error = $state('');
   let fetching = $state(false);
-  let found = $state<string[]>([]);
+  let found = $state.raw<string[]>([]);
   let query = $state('');
   let expanded = $state('');
-  let credentials = $derived({ key: key.trim() || null, clear });
-  let ids = $derived([...new Set([...form.models.map((m) => m.id), ...found])]);
-  let filtered = $derived(ids.filter((id) => id.toLowerCase().includes(query.trim().toLowerCase())));
-  const blocked = $derived(ws.busy || fetching);
+  let limit = $state(60);
+  const credentials = $derived({ key: key.trim() || null, clear });
+  const selected = $derived(new Map(form.models.map((m) => [m.id, m])));
+  const discovered = $derived(new Set(found));
+  const ids = $derived([...new Set([...selected.keys(), ...found])]);
+  const term = $derived(query.trim().toLowerCase());
+  const filtered = $derived(term ? ids.filter((id) => id.toLowerCase().includes(term)) : ids);
+  const visible = $derived(ws.runtimes.android ? filtered.slice(0, limit) : filtered);
+  const blocked = $derived(fetching || (ws.runtimes.android && !form.id ? ws.changing : ws.busy));
+
+  function selectAll() {
+    const added = filtered.filter((id) => !selected.has(id)).map((id) => newModel(id, form.api));
+    if (added.length) form.models = [...form.models, ...added];
+  }
 
   function toggle(id: string, enabled: boolean) {
     if (!enabled) {
@@ -36,12 +46,15 @@
       if (id === expanded) expanded = '';
       return;
     }
-    if (!id || form.models.some((m) => m.id === id)) return;
+    if (!id || selected.has(id)) return;
     form.models.push(newModel(id, form.api));
   }
   function manual() {
-    toggle(query.trim(), true);
+    const id = query.trim();
+    if (!id || selected.has(id)) return;
+    form.models.unshift(newModel(id, form.api));
     query = '';
+    limit = 60;
   }
   async function fetchModels() {
     fetching = true;
@@ -55,6 +68,7 @@
         credential: credentials,
       });
       query = '';
+      limit = 60;
       if (found.length === 1 && !form.models.length) toggle(found[0], true);
     } catch (e) {
       error = errorText(e);
@@ -69,10 +83,10 @@
     try {
       const payload = $state.snapshot(form);
       if (!payload.name.trim()) payload.name = new URL(payload.baseUrl).host;
-      await invoke('save_provider', { profile: ws.profile, provider: payload, credential: credentials });
+      const id = await invoke<string>('save_provider', { profile: ws.profile, provider: payload, credential: credentials });
       key = '';
       ws.changing = false;
-      await changed();
+      await changed(form.id ? undefined : id);
     } catch (e) {
       error = errorText(e);
     } finally {
@@ -121,6 +135,8 @@
             : 'https://example.com/v1'}
           bind:value={form.baseUrl}
           oninput={() => (found = [])}
+          autocapitalize="off"
+          autocorrect="off"
           spellcheck="false"
           required
         />
@@ -155,10 +171,14 @@
         <Search size={16} />
         <input
           bind:value={query}
+          oninput={() => (limit = 60)}
+          autocapitalize="off"
+          autocorrect="off"
+          spellcheck="false"
           aria-label="ID модели"
           placeholder="Поиск или ID модели вручную"
           onkeydown={(e) => {
-            if (e.key === 'Enter') {
+            if (e.key === 'Enter' && !e.isComposing) {
               e.preventDefault();
               manual();
             }
@@ -166,7 +186,7 @@
         />
         <button
           type="button"
-          disabled={!query.trim() || form.models.some((m) => m.id === query.trim())}
+          disabled={!query.trim() || selected.has(query.trim())}
           class="ghost compact"
           onclick={manual}
         >
@@ -179,17 +199,16 @@
           <button
             type="button"
             class="link"
-            onclick={() => {
-              for (const id of filtered) toggle(id, true);
-            }}
+            disabled={!filtered.length}
+            onclick={selectAll}
           >
             Выбрать найденные
           </button>
         </div>
       {/if}
       <div class="model-list">
-        {#each filtered as id (id)}
-          {@const m = form.models.find((item) => item.id === id)}
+        {#each visible as id (id)}
+          {@const m = selected.get(id)}
           {@const source = modelSource(id)}
           <div class="model-line">
             <label class="inline">
@@ -210,7 +229,7 @@
                 <small>{m.contextWindow?.toLocaleString('ru')}</small>
                 <SlidersHorizontal size={14} /><ChevronDown size={12} />
               </button>
-              {#if !found.includes(id)}<button
+              {#if !discovered.has(id)}<button
                   type="button"
                   class="icon"
                   aria-label="Убрать модель"
@@ -285,6 +304,11 @@
             </div>
           {/if}
         {/each}
+        {#if visible.length < filtered.length}
+          <button type="button" class="link more" onclick={() => (limit += 60)}>
+            Ещё модели · осталось {filtered.length - visible.length}
+          </button>
+        {/if}
       </div>
     </fieldset>
   </div>
@@ -435,5 +459,40 @@
   }
   .problem {
     margin-bottom: 10px;
+  }
+  @media (max-width: 720px), (pointer: coarse) and (max-width: 960px) {
+    .form-head {
+      padding: 5px 10px;
+    }
+    .form-head h2 {
+      font-size: 15px;
+    }
+    .scroll {
+      padding: 5px 12px 12px;
+      scroll-padding-block: 10px;
+    }
+    .columns {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .model-heading,
+    .list-actions {
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+    .list-actions .link, .more {
+      min-height: 44px;
+      white-space: normal;
+    }
+    .model-line { min-height: 46px; gap: 6px; }
+    .model-line small { max-width: 25%; overflow: hidden; text-overflow: ellipsis; }
+    .model-line button small { display: none; }
+    .lookup input { min-width: 0; }
+    footer {
+      padding: 6px 12px;
+    }
+    .problem {
+      max-height: calc(var(--screen) * 0.18);
+      overflow: auto;
+    }
   }
 </style>

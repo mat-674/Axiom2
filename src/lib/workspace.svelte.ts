@@ -1,6 +1,6 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
-import { stopTerminals } from './terminal.svelte.ts';
+import { panel, resetTerminal, stopTerminals } from './terminal.svelte.ts';
 import { Chat } from './chat.svelte.ts';
 import {
   errorText,
@@ -26,6 +26,7 @@ const pageSize = 250;
 
 export class Project {
   readonly workspace: Workspace;
+  readonly id = crypto.randomUUID();
   readonly cwd: string;
   expanded = $state(false);
   selected = $state.raw<Chat>();
@@ -105,12 +106,33 @@ export class Project {
   }
 }
 
+async function readRuntime() {
+  let timer: number | undefined;
+  try {
+    return await Promise.race([
+      invoke<Runtimes>('runtimes'),
+      new Promise<never>((_, reject) => {
+        timer = window.setTimeout(() => reject(Error('Axiom2 не отвечает. Перезапустите приложение.')), 15000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 class Workspace {
   profile = $state<Profile>(localStorage.getItem('piProfile') === 'shared' ? 'shared' : 'axiom');
   profileName = $derived(this.profile === 'shared' ? 'Общий с терминалом' : 'Профиль Axiom2');
   recent = $state.raw<string[]>(recentFolders(this.profile));
   runtime = $state<Runtime>('bundled');
   runtimes = $state<Runtimes>({ system: false, bundled: false });
+  local = $state(true);
+  devicesOpen = $state(false);
+  projectPicker = $state(false);
+  setLocal(enabled: boolean) {
+    this.local = enabled;
+    localStorage.setItem('local-pi', String(enabled));
+  }
   providers = $state.raw<Provider[]>([]);
   projects = $state.raw<Project[]>([]);
   active = $state.raw<Chat>();
@@ -124,7 +146,11 @@ class Workspace {
   // Only profile-wide operations (plugins, credentials, engine updates) need
   // every worker to be idle. Navigation does not depend on this flag.
   changing = $state(false);
-  busy = $derived(this.changing || this.projects.some((p) => p.busy));
+  packageTask = $state('');
+  packagesChanged = $state(false);
+  proxyRevision = $state(0);
+  addedProvider = $state('');
+  busy = $derived(this.changing || !!this.packageTask || this.projects.some((p) => p.busy));
   indexing = $state('');
   toast = $state('');
   private toastTimer?: ReturnType<typeof setTimeout>;
@@ -147,6 +173,78 @@ class Workspace {
     clearTimeout(this.toastTimer);
     this.toastTimer = setTimeout(() => (this.toast = ''), 4500);
   }
+  vmProblem = $state('');
+  vmPending = $state(false);
+  private vmTimer = 0;
+  private vmRevision = 0;
+  private hiddenProjects = new Set<string>(this.hiddenFolders());
+  private hiddenFolders(): string[] {
+    try {
+      const paths = JSON.parse(localStorage.getItem('hidden:alpine') || '[]');
+      return Array.isArray(paths) ? paths.filter((s) => typeof s === 'string') : [];
+    } catch { return []; }
+  }
+  private async updateVM() {
+    const revision = ++this.vmRevision;
+    clearTimeout(this.vmTimer);
+    try {
+      const runtime = await readRuntime();
+      if (revision !== this.vmRevision) return;
+      const wasLocal = this.local;
+      if (JSON.stringify(this.runtimes) !== JSON.stringify(runtime)) this.runtimes = runtime;
+      this.local = runtime.bundled;
+      this.vmProblem = '';
+      if (wasLocal && !this.local) {
+        resetTerminal();
+        this.packagesChanged = false;
+        if (runtime.status && !runtime.starting) this.notify(runtime.status);
+      }
+      if (this.local) {
+        const paths = await invoke<string[]>('vm_projects');
+        if (revision !== this.vmRevision) return;
+        const known = new Set(this.recent);
+        const found = new Set([...paths, ...this.projects.map((p) => p.cwd)]);
+        const next = [
+          ...this.recent.filter((x) => found.has(x)),
+          ...paths.filter((x) => !known.has(x) && !this.hiddenProjects.has(x)),
+        ];
+        if (next.length !== this.recent.length || next.some((p, i) => this.recent[i] !== p)) this.recent = next;
+      }
+    } catch (e) {
+      if (revision === this.vmRevision) this.vmProblem = errorText(e);
+    } finally {
+      if (revision === this.vmRevision && !document.hidden && (this.runtimes.starting || this.local || this.vmProblem))
+        this.vmTimer = window.setTimeout(() => this.updateVM(), this.runtimes.starting && !this.vmProblem ? 500 : 6000);
+    }
+  }
+  async controlVM(op: 'start' | 'stop' | 'remove' | 'reinstall') {
+    if (this.vmPending) return;
+    this.vmPending = true;
+    this.vmProblem = '';
+    this.vmRevision++;
+    clearTimeout(this.vmTimer);
+    try {
+      if (op === 'stop' && this.local) {
+        if (this.busy || this.hasDraft || panel.count)
+          throw Error('Завершите задачи, сохраните черновики и закройте терминалы.');
+        this.changing = true;
+        try {
+          await Promise.all(this.projects.map((p) => p.close()));
+          await invoke('vm_stop');
+          this.active = undefined;
+          this.projects = [];
+        } finally {
+          this.changing = false;
+        }
+      } else {
+        if (op === 'remove' || op === 'reinstall') await invoke('vm_remove');
+        if (op !== 'remove') await invoke(op === 'stop' ? 'vm_stop' : 'vm_start');
+      }
+    } finally {
+      await this.updateVM();
+      this.vmPending = false;
+    }
+  }
   async init() {
     if (!isTauri()) {
       this.error = 'Откройте десктопную версию Axiom2 для работы с Pi.';
@@ -154,17 +252,31 @@ class Workspace {
     }
     try {
       await this.readRuntimes();
+      const available = this.runtimes.bundled || this.runtimes.system;
+      this.local = this.runtimes.android ? this.runtimes.bundled :
+        available && (this.runtimes.client
+          ? localStorage.getItem('local-pi') === 'true'
+          : localStorage.getItem('local-pi') !== 'false');
+      if (this.runtimes.android) {
+        this.profile = 'axiom';
+        this.recent = recentFolders('axiom');
+        if (this.local || this.runtimes.starting) void this.updateVM();
+        document.addEventListener('visibilitychange', () => {
+          if (!document.hidden && !this.vmPending) void this.updateVM();
+        });
+      }
       this.runtime =
         this.runtimes.system && (!this.runtimes.bundled || localStorage.getItem('runtime') === 'system')
           ? 'system'
           : 'bundled';
-      await this.readProviders();
+      if (this.runtimes.android) void this.readProviders().catch((e) => (this.error = errorText(e)));
+      else await this.readProviders();
     } catch (e) {
       this.error = errorText(e);
     }
   }
   async readRuntimes() {
-    this.runtimes = await invoke<Runtimes>('runtimes');
+    this.runtimes = await readRuntime();
   }
   async readProviders() {
     const profile = this.profile;
@@ -172,6 +284,7 @@ class Workspace {
     if (profile === this.profile) this.providers = providers;
   }
   providerName(id: string) {
+    if (id === 'axiom-cliproxy') return 'CLIProxyAPI';
     return this.providers.find((p) => p.id === id)?.name ?? id;
   }
   async useProfile(profile: Profile) {
@@ -208,7 +321,11 @@ class Workspace {
       // Invalidate all old catalogs. Background chats reconnect lazily, using
       // their own file, draft, model and reasoning level, never the active one's.
       await Promise.all(this.projects.map((p) => p.close()));
-      await this.active?.start();
+      this.packagesChanged = false;
+      const reconnect = this.active?.start();
+      // Cold starts take seconds under TCG. Chat owns its handshake and can
+      // be cancelled; don't hold the workspace or Settings hostage until then.
+      if (!this.runtimes.android) await reconnect;
     } catch (e) {
       this.error = errorText(e);
     } finally {
@@ -217,6 +334,14 @@ class Workspace {
   }
   async chooseFolder() {
     if (this.changing) return;
+    if (!this.local) {
+      this.devicesOpen = true;
+      return;
+    }
+    if (this.runtimes.android) {
+      this.projectPicker = true;
+      return;
+    }
     try {
       const folder = await open({ directory: true, multiple: false, title: 'Открыть проект в Axiom2' });
       if (folder) await this.connect(folder);
@@ -224,14 +349,27 @@ class Workspace {
       this.error = errorText(e);
     }
   }
+  rememberProject(cwd: string) {
+    if (this.runtimes.android && this.hiddenProjects.delete(cwd))
+      localStorage.setItem('hidden:alpine', JSON.stringify([...this.hiddenProjects]));
+    const next = [cwd, ...this.recent.filter((path) => path !== cwd)];
+    localStorage.setItem(recentKey(this.profile), JSON.stringify(next));
+    this.recent = next;
+  }
   connect(cwd: string) {
+    if (!this.local) {
+      this.devicesOpen = true;
+      return;
+    }
     if (this.changing || !cwd) return;
     let project = this.projects.find((p) => p.cwd === cwd);
     if (!project) {
       project = new Project(this, cwd);
       this.projects = [...this.projects, project];
-      this.recent = [cwd, ...this.recent.filter((path) => path !== cwd)];
-      localStorage.setItem(recentKey(this.profile), JSON.stringify(this.recent));
+      this.rememberProject(cwd);
+      // Android owns the history directory. Populate the sidebar without
+      // waiting for an empty Pi worker to finish its cold start in Linux.
+      if (this.runtimes.android) void project.list();
     }
     return this.activate(project.selected ?? project.add());
   }
@@ -251,7 +389,7 @@ class Workspace {
     if (this.changing || (!entry?.chat && entry?.session && project.removing === entry.session.file)) return;
     const existing = entry
       ? (entry.chat ?? project.chats.find((c) => c.file === entry.session?.file))
-      : project.chats.find((c) => c.blank && !c.hasDraft);
+      : project.chats.find((c) => (c.blank || (c.mobileStart && !c.saved && !c.file)) && !c.hasDraft);
     return this.activate(existing ?? project.add(entry?.session));
   }
   async removeProject(path: string) {
@@ -272,6 +410,10 @@ class Workspace {
             void next.focus();
           }
         }
+      }
+      if (this.runtimes.android) {
+        this.hiddenProjects.add(path);
+        localStorage.setItem('hidden:alpine', JSON.stringify([...this.hiddenProjects]));
       }
       this.recent = this.recent.filter((entry) => entry !== path);
       localStorage.setItem(recentKey(this.profile), JSON.stringify(this.recent));

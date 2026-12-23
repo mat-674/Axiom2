@@ -7,6 +7,8 @@
     Copy,
     LoaderCircle,
     Puzzle,
+    Pencil,
+    RotateCw,
     SquareTerminal,
   } from '@lucide/svelte';
   import { markdown, markdownBlocks } from '../lib/markdown.ts';
@@ -18,15 +20,40 @@
     row,
     live = false,
     compact = false,
+    modify,
+    codeControls = false,
+    retry,
     expanded,
   }: {
     row: Row;
     live?: boolean;
     compact?: boolean;
+    codeControls?: boolean;
+    modify?: (text: string) => Promise<boolean>;
+    retry?: () => void;
     expanded?: SvelteSet<string>;
   } = $props();
   const key = $derived(`tool:${row.tool?.batch}:${row.tool?.id}`);
   const open = $derived(expanded?.has(key) ?? false);
+  let editing = $state(false);
+  let replacement = $state('');
+  let submitting = $state(false);
+  const original = $derived(
+    row.attached ? row.text.replace(/\n\[Вложения на устройстве\]$/, '') : splitFiles(row.text).text,
+  );
+  function focusEditor(field: HTMLTextAreaElement) {
+    field.focus();
+    field.setSelectionRange(field.value.length, field.value.length);
+  }
+  async function save() {
+    if (!modify || submitting || !replacement.trim()) return;
+    submitting = true;
+    try {
+      if (await modify(replacement)) editing = false;
+    } finally {
+      submitting = false;
+    }
+  }
   let copied = $state(false);
   let copyError = $state(false);
   let limit = $state(24000);
@@ -52,7 +79,7 @@
   {#if live}
     {#each markdownBlocks(row.text) as block}{@html block}{/each}
   {:else}
-    {@html markdown(row.text)}
+    {@html markdown(row.text, codeControls)}
   {/if}
 {/snippet}
 
@@ -63,19 +90,71 @@
 {/snippet}
 {#if row.kind === 'user'}
   {@const prompt = splitFiles(row.text)}
-  <div class="user">
-    {@render copyButton()}
-    <div>
-      {#if row.skill}<div class="skill" class:withText={!!prompt.text}>
-          <Puzzle size={14} />/skill:{row.skill}
-        </div>{/if}{prompt.text}{#each prompt.files as file}<details>
-          <summary>{file.name}</summary>
-          <pre>{file.text}</pre>
-        </details>{/each}{#if row.images}<div class="images">
-          {#each row.images as src}<img {src} alt="Вложение" loading="lazy" />{/each}
-        </div>{/if}
+  {#if editing}
+    <div class="revision">
+      <textarea
+        use:focusEditor
+        aria-label="Изменить сообщение"
+        rows={Math.min(12, Math.max(3, replacement.split('\n').length))}
+        bind:value={replacement}
+        disabled={submitting}
+        onkeydown={(e) => {
+          if (e.isComposing) return;
+          if (e.key === 'Escape') {
+            e.stopPropagation();
+            editing = false;
+          }
+          if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+            e.preventDefault();
+            void save();
+          }
+        }}></textarea>
+      <small>
+        Ответы после этого сообщения будут заменены.{row.attached || prompt.files.length || row.images?.length
+          ? ' Вложения сохранятся.'
+          : ''}
+      </small>
+      <div class="line">
+        <button class="secondary compact" disabled={submitting} onclick={() => (editing = false)}>
+          Отмена
+        </button>
+        <button
+          class="primary compact"
+          disabled={!modify || submitting || !replacement.trim()}
+          onclick={save}
+        >
+          Отправить
+        </button>
+      </div>
     </div>
-  </div>
+  {:else}
+    <div class="user">
+      <span class="actions">
+        {#if modify}<button
+            class="icon copy"
+            aria-label="Изменить сообщение"
+            title="Изменить сообщение"
+            onclick={() => {
+              replacement = original;
+              editing = true;
+            }}
+          >
+            <Pencil size={14} />
+          </button>{/if}
+        {@render copyButton()}
+      </span>
+      <div>
+        {#if row.skill}<div class="skill" class:withText={!!prompt.text}>
+            <Puzzle size={14} />/skill:{row.skill}
+          </div>{/if}{prompt.text}{#each prompt.files as file}<details>
+            <summary>{file.name}</summary>
+            <pre>{file.text}</pre>
+          </details>{/each}{#if row.images}<div class="images">
+            {#each row.images as src}<img {src} alt="Вложение" loading="lazy" />{/each}
+          </div>{/if}
+      </div>
+    </div>
+  {/if}
 {:else if row.kind === 'thinking'}
   <div
     class="answer reasoning"
@@ -130,9 +209,45 @@
   </div>
 {:else}
   <p class:problem={row.kind === 'error'} class="note">{row.text}</p>
+  {#if retry}<button class="secondary compact retry" onclick={retry}>
+      <RotateCw size={14} /> Продолжить
+    </button>{/if}
 {/if}
 
 <style>
+  .actions {
+    display: flex;
+    flex-direction: column;
+  }
+  .retry {
+    margin: 0 0 12px 32px;
+  }
+  .revision {
+    margin: 20px 0;
+    padding: 14px;
+    border-radius: var(--radius-panel);
+    background: var(--bubble);
+  }
+  .revision textarea {
+    display: block;
+    width: 100%;
+    padding: 8px;
+    max-height: 45vh;
+    resize: vertical;
+    font: inherit;
+    font-family: var(--chat);
+    font-size: max(16px, var(--chat-size));
+    line-height: 1.5;
+  }
+  .revision small {
+    display: block;
+    margin: 10px 0;
+  }
+  .revision .line {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+  }
   .user {
     display: flex;
     align-items: center;

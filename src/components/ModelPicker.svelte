@@ -1,57 +1,77 @@
 <script lang="ts">
-  import { Check, Search, Plus, Box } from '@lucide/svelte';
+  import { Check, Search, Plus, Box, X } from '@lucide/svelte';
   import type { Chat } from '../lib/chat.svelte.ts';
   import type { LiveModel } from '../lib/types.ts';
   import Modal from './Modal.svelte';
-  let { chat: ws, close, providers }: { chat: Chat; close: () => void; providers: () => void } = $props();
+  let { chat: ws, close, providers, offline }: { chat: Chat; close: () => void; providers: () => void; offline: boolean } = $props();
   let query = $state('');
-  const matches = $derived(
-    ws.models.filter((m) =>
-      `${ws.project.workspace.providerName(m.provider)} ${m.id} ${m.name} ${m.provider}`
-        .toLowerCase()
-        .includes(query.trim().toLowerCase()),
-    ),
-  );
-  const groups = $derived([...new Set(matches.map((m) => m.provider))]);
+  let search: HTMLInputElement;
+  const term = $derived(query.trim().toLowerCase());
+  const catalog = $derived(ws.models.map((model) => ({
+    model,
+    text: `${ws.project.workspace.providerName(model.provider)} ${model.id} ${model.name} ${model.provider}`.toLowerCase(),
+  })));
+  const matches = $derived(term ? catalog.filter((entry) => entry.text.includes(term)) : catalog);
+  let page = $state(1);
+  const limit = $derived(ws.project.workspace.runtimes.android ? page * 60 : matches.length);
+  const groups = $derived.by(() => {
+    const result = new Map<string, LiveModel[]>();
+    for (const { model } of matches.slice(0, limit)) {
+      const group = result.get(model.provider);
+      if (group) group.push(model);
+      else result.set(model.provider, [model]);
+    }
+    return [...result];
+  });
   function pick(model: LiveModel) {
+    if (offline || ws.busy) return;
     close();
     void ws.select(model);
   }
 </script>
 
-<Modal label="Выбор модели" {close}>
+<Modal label="Выбор модели" {close} pull>
   <div class="search">
     <Search size={17} /><input
       aria-label="Поиск модели"
       placeholder="Поиск модели или провайдера"
+      bind:this={search}
       bind:value={query}
+      autocapitalize="off"
+      spellcheck="false"
+      oninput={() => (page = 1)}
       onkeydown={(e) => {
-        if (e.key === 'Enter' && matches.length) pick(matches[0]);
+        if (!e.isComposing && e.key === 'Enter' && matches.length) pick(matches[0].model);
       }}
     />
+    {#if query}
+      <button class="icon" aria-label="Очистить поиск" onpointerdown={(e) => e.preventDefault()}
+        onclick={() => { query = ''; search.focus({ preventScroll: true }); }}><X size={17} /></button>
+    {/if}
   </div>
   <div class="results">
-    {#each groups as id}
+    {#each groups as [id, models]}
       <h4><Box size={13} /> {ws.project.workspace.providerName(id)}</h4>
-      {#each matches.filter((m) => m.provider === id) as m}
-        <button onclick={() => pick(m)} title={m.id}>
+      {#each models as m}
+        <button disabled={offline || ws.busy} onclick={() => pick(m)} title={m.id}>
           <span class="grow ellipsis">{m.name || m.id}</span><small>
             {Math.round(m.contextWindow / 1000)}k
           </small>
           {#if m.provider === ws.model?.provider && m.id === ws.model.id}<Check size={15} />{/if}
         </button>
       {/each}
-    {:else}<p>Нет доступных моделей</p>{/each}
+    {:else}<p role="status">{term ? 'Ничего не найдено' : 'Нет доступных моделей'}</p>{/each}
+    {#if matches.length > limit}
+      <button class="link" onclick={() => page++}>Ещё модели · осталось {matches.length - limit}</button>
+    {/if}
   </div>
   <footer>
-    <button
-      onclick={() => {
-        close();
-        providers();
-      }}
-    >
-      <Plus size={15} /> Провайдеры
-    </button><button onclick={close}>Закрыть</button>
+    {#if ws.remote}
+      <small>{offline ? 'Нет связи' : 'Модели устройства'}</small>
+    {:else}
+      <button onclick={() => { close(); providers(); }}><Plus size={15} /> Провайдеры</button>
+    {/if}
+    <button onclick={close}>Закрыть</button>
   </footer>
 </Modal>
 
@@ -110,6 +130,8 @@
   }
   footer {
     display: flex;
+    align-items: center;
+    padding-inline-start: 16px;
     justify-content: space-between;
     padding: 8px;
     border-top: 1px solid var(--line);
@@ -117,5 +139,12 @@
   }
   footer button:first-child {
     color: var(--accent);
+  }
+  @media (max-width: 720px), (pointer: coarse) and (max-width: 960px) {
+    .search { padding: 0 17px 6px; border-bottom-color: var(--line); }
+    .results { max-height: min(58vh, 550px); min-height: 64px; overscroll-behavior: contain; }
+    h4, .results small { font-size: 13px; }
+    .results button { font-size: 15px; padding-block: 13px; }
+    footer { padding: 4px 12px; font-size: 14px; }
   }
 </style>

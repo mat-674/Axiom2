@@ -144,12 +144,41 @@ pub(crate) fn command(app: &AppHandle, runtime: Runtime, profile: Profile) -> Re
     Ok(cmd)
 }
 
+fn client_install(app: &AppHandle) -> bool {
+    #[cfg(windows)]
+    {
+        use winreg::{enums::*, RegKey};
+        let Ok(dir) = app.path().resource_dir() else {
+            return false;
+        };
+        for hive in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+            let Ok(key) = RegKey::predef(hive).open_subkey_with_flags(
+                r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Axiom2",
+                KEY_READ | KEY_WOW64_64KEY,
+            ) else {
+                continue;
+            };
+            if key.get_value::<String, _>("ClientOnly").as_deref().ok() == Some("1")
+                && key
+                    .get_value::<String, _>("InstallLocation")
+                    .is_ok_and(|s| {
+                        same_file::is_same_file(s.trim_matches('"'), &dir).unwrap_or(false)
+                    })
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 #[tauri::command]
 pub async fn runtimes(app: AppHandle) -> Value {
     let store = Store::new(&app).ok();
     let current = store.as_ref().and_then(|s| s.active().ok());
     json!({
         "system": system().is_some(),
+        "client": client_install(&app),
         "bundled": current.is_some(),
         "version": current.map(|p| p.version.to_string()),
         "rollback": store.and_then(|s| s.previous()).map(|p| p.version.to_string()),
@@ -209,6 +238,7 @@ struct Worker {
 struct Process {
     stdin: Arc<Mutex<ChildStdin>>,
     child: Child,
+    _extensions: tempfile::TempDir,
     #[cfg(windows)]
     _job: std::os::windows::io::OwnedHandle,
 }
@@ -228,8 +258,8 @@ impl Process {
 #[derive(Default)]
 struct Registry {
     workers: HashMap<String, Worker>,
-    // Only Pi's get_state may introduce a session directory. Keep it when idle
-    // workers sleep; the WebView can request a basename, never a --session path.
+    // Only get_state may register a directory. Cold lookups are derived from
+    // the local Pi configuration, never a --session path from the WebView.
     directories: HashMap<(Profile, PathBuf), PathBuf>,
 }
 
@@ -297,6 +327,132 @@ impl Engine {
     }
 }
 
+// Pi 1.10: getDefaultSessionDirPath + CLI sessionDir precedence. Read only
+// configuration and metadata; indexing a recent project must not execute it.
+fn configured_dir(file: &Path) -> Option<String> {
+    let meta = fs::symlink_metadata(file).ok()?;
+    if !meta.is_file() || meta.len() > 1024 * 1024 {
+        return None;
+    }
+    let data = fs::read(file).ok()?;
+    let settings: Value =
+        serde_json::from_slice(data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&data)).ok()?;
+    settings["sessionDir"].as_str().map(str::to_owned)
+}
+
+// Check each ancestor from the root, before touching anything below it.
+fn local_directory(path: &Path) -> bool {
+    path.is_absolute()
+        && !path.to_string_lossy().replace('\\', "/").starts_with("//")
+        && path
+            .ancestors()
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .all(|p| match p.symlink_metadata() {
+                Ok(m) => !sessions::linked(&m) && m.is_dir(),
+                Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+            })
+}
+
+// This command accepts an explicit Windows project directory, not a path to
+// a session, a file to read, or shell syntax. No network shares or junctions.
+fn remote_folder(path: &Path) -> Result<PathBuf> {
+    use std::path::Component;
+    let bad = "Укажите существующую локальную папку проекта без ссылок";
+    let text = path.to_str().ok_or(bad)?;
+    if !path.is_absolute()
+        || path.parent().is_none()
+        || text.len() > 4096
+        || text.chars().any(|c| c.is_control())
+        || text.replace('\\', "/").starts_with("//")
+        || path.components().any(|c| {
+            matches!(c, Component::ParentDir)
+                || matches!(c, Component::Normal(s) if s.to_string_lossy().contains(':'))
+        })
+    {
+        return Err(bad.into());
+    }
+    #[cfg(windows)]
+    {
+        use std::path::Prefix;
+        let Some(Component::Prefix(prefix)) = path.components().next() else {
+            return Err(bad.into());
+        };
+        let Prefix::Disk(letter) = prefix.kind() else {
+            return Err(bad.into());
+        };
+        let root = [letter as u16, b':' as u16, b'\\' as u16, 0];
+        // SAFETY: root is a NUL-terminated drive root, live for this call.
+        let kind = unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(root.as_ptr()) };
+        if !matches!(kind, 2 | 3 | 6) {
+            return Err(bad.into());
+        } // removable, fixed, RAM disk
+    }
+    if !local_directory(path) || !path.is_dir() {
+        return Err(bad.into());
+    }
+    let cwd = dunce::canonicalize(path).map_err(|_| bad)?;
+    if !local_directory(&cwd) || cwd.parent().is_none() {
+        return Err(bad.into());
+    }
+    Ok(cwd)
+}
+
+#[tauri::command]
+pub async fn check_project_folder(path: PathBuf) -> Result<PathBuf> {
+    tokio::task::spawn_blocking(move || remote_folder(&path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn session_location(agent: &Path, cwd: &Path, override_dir: Option<String>) -> Result<PathBuf> {
+    if !local_directory(cwd) || !cwd.is_dir() || !local_directory(agent) {
+        return Err("Рабочая папка недоступна".into());
+    }
+    let project = cwd.join(".pi");
+    if !local_directory(&project) {
+        return Err("Проверьте папку .pi в проекте".into());
+    }
+    let setting = override_dir
+        .or_else(|| configured_dir(&project.join("settings.json")))
+        .or_else(|| configured_dir(&agent.join("settings.json")));
+    let dir = if let Some(value) = setting.filter(|v| !v.is_empty()) {
+        let path = Path::new(&value);
+        if let Ok(rest) = path.strip_prefix("~") {
+            dirs::home_dir()
+                .ok_or("Не определён домашний каталог")?
+                .join(rest)
+        } else {
+            cwd.join(path)
+        }
+    } else {
+        let path = cwd.to_str().ok_or("Некорректный путь проекта")?;
+        let encoded = path
+            .strip_prefix(['/', '\\'])
+            .unwrap_or(path)
+            .replace(['/', '\\', ':'], "-");
+        agent.join("sessions").join(format!("--{encoded}--"))
+    };
+    // Don't follow a project-supplied network path or directory junction in
+    // a speculative lookup. An explicit local launch can still register it.
+    if !local_directory(&dir) {
+        return Err("Откройте проект локально для проверки папки истории".into());
+    }
+    Ok(dir)
+}
+
+pub fn cold_directory(app: &AppHandle, profile: Profile, cwd: &Path) -> Result<PathBuf> {
+    let env = if profile == Profile::Shared {
+        env::var("PI_CODING_AGENT_SESSION_DIR")
+            .ok()
+            .filter(|v| !v.is_empty())
+    } else {
+        None
+    };
+    session_location(&profile.dir(app)?, cwd, env)
+}
+
 fn public_model(model: &mut Value) {
     if let Some(fields) = model.as_object_mut() {
         fields.retain(|name, _| {
@@ -333,6 +489,7 @@ fn filter(event: &mut Value, engine: &Engine, generation: &str) -> bool {
                 }
                 public_model(&mut event["data"]["model"]);
             }
+            "get_entries" => sessions::filter_archive(event),
             "get_messages" => {
                 // System prompts, tool schemas and extension state aren't part of the chat UI.
                 if let Some(messages) = event["data"]["messages"].as_array_mut() {
@@ -390,19 +547,48 @@ pub async fn start_pi(
         return Err("Рабочая папка недоступна".into());
     }
     let mut process = command(&app, runtime, profile)?;
+    process.env_remove("AXIOM2_PROXY");
+    let route = app.state::<crate::cliproxy::Proxy>().route().await;
+    // Keep app extensions separate from the updatable runtime and user profile.
+    let extensions = tempfile::Builder::new()
+        .prefix("axiom-pi-")
+        .tempdir()
+        .map_err(|e| e.to_string())?;
+    let route_file = extensions.path().join(".axiom-proxy");
+    fs::write(&route_file, route.unwrap_or_default()).map_err(|e| e.to_string())?;
+    process.env("AXIOM2_PROXY_FILE", route_file);
+    process.current_dir(&cwd).args(["--mode", "rpc"]);
+    for (name, source) in [
+        (
+            "axiom-compaction.js",
+            include_str!("../../pi/axiom-compaction.js"),
+        ),
+        ("axiom-chat.js", include_str!("../../pi/axiom-chat.js")),
+        ("axiom-proxy.js", include_str!("../../pi/axiom-proxy.js")),
+    ] {
+        let file = extensions.path().join(name);
+        fs::write(&file, source).map_err(|e| e.to_string())?;
+        process.arg("--extension").arg(file);
+    }
     process
-        .current_dir(&cwd)
-        .args(["--mode", "rpc"])
+        .env("AXIOM2_BUILTIN_COMPACTION", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     let engine = app.state::<Engine>();
+    let cold = if file.is_some() && engine.directory(profile, &cwd).is_err() {
+        Some(cold_directory(&app, profile, &cwd)?)
+    } else {
+        None
+    };
     let mut registry = engine.0.lock().unwrap();
     if registry.workers.contains_key(&generation) {
         return Err("Этот процесс Pi уже запущен".into());
     }
     let path = if let Some(name) = file {
-        let dir = registry.directory(profile, &cwd)?;
+        let dir = registry
+            .directory(profile, &cwd)
+            .or_else(|e| cold.ok_or(e))?;
         let path = sessions::resolve(&dir, &name, &cwd)?;
         registry.inactive(&path)?;
         process.arg("--session").arg(&path);
@@ -426,6 +612,7 @@ pub async fn start_pi(
             process: Some(Process {
                 stdin: Arc::new(Mutex::new(stdin)),
                 child,
+                _extensions: extensions,
                 #[cfg(windows)]
                 _job: job,
             }),
@@ -460,23 +647,25 @@ pub async fn start_pi(
 #[tauri::command]
 pub async fn send_pi(
     engine: State<'_, Engine>,
+    proxy: State<'_, crate::cliproxy::Proxy>,
     generation: String,
     mut record: Value,
 ) -> Result<()> {
     // A slow pipe (e.g. a large attachment) must not stall any other chat.
-    let stdin = engine
+    let (stdin, folder) = engine
         .0
         .lock()
         .unwrap()
         .workers
         .get(&generation)
         .and_then(|w| w.process.as_ref())
-        .map(|p| p.stdin.clone())
+        .map(|p| (p.stdin.clone(), p._extensions.path().to_owned()))
         .ok_or("Сеанс Pi уже закрыт")?;
     match record["type"].as_str().unwrap_or("") {
         "get_state"
         | "get_session_stats"
         | "get_messages"
+        | "get_entries"
         | "get_commands"
         | "get_available_models"
         | "set_model"
@@ -486,6 +675,11 @@ pub async fn send_pi(
         | "clear_queue"
         | "abort"
         | "extension_ui_response" => {}
+        "refresh_proxy" => {
+            let route = proxy.route().await.unwrap_or_default();
+            fs::write(folder.join(".axiom-proxy"), route).map_err(|e| e.to_string())?;
+            record = crate::cliproxy::refresh_record(&record);
+        }
         "new_session" => {
             record.as_object_mut().unwrap().remove("parentSession");
         }
@@ -600,6 +794,63 @@ pub async fn change_package(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_folder_is_explicit_local_and_existing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let project = root.join("мой проект");
+        fs::create_dir(&project).unwrap();
+        fs::write(project.join("test.txt"), "file").unwrap();
+        assert_eq!(
+            remote_folder(&project).unwrap(),
+            dunce::canonicalize(&project).unwrap()
+        );
+        for path in [
+            PathBuf::from("relative"),
+            root.join("missing"),
+            project.join(".."),
+            project.join("test.txt"),
+            PathBuf::from("//server/share/test"),
+            PathBuf::from(r"\\?\C:\test"),
+        ] {
+            assert!(remote_folder(&path).is_err());
+        }
+    }
+
+    #[test]
+    fn cold_session_location_respects_the_selected_profile_and_pi_precedence() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let agent = root.join("profile");
+        let cwd = root.join("тест project");
+        fs::create_dir_all(cwd.join(".pi")).unwrap();
+        fs::create_dir(&agent).unwrap();
+        let dir = session_location(&agent, &cwd, None).unwrap();
+        let encoded = cwd
+            .to_str()
+            .unwrap()
+            .trim_start_matches('/')
+            .replace([':', '/', '\\'], "-");
+        assert_eq!(dir, agent.join("sessions").join(format!("--{encoded}--")));
+        assert!(!dir.exists());
+        fs::write(agent.join("settings.json"), r#"{"sessionDir":"global"}"#).unwrap();
+        assert_eq!(
+            session_location(&agent, &cwd, None).unwrap(),
+            cwd.join("global")
+        );
+        fs::write(cwd.join(".pi/settings.json"), r#"{"sessionDir":"local"}"#).unwrap();
+        assert_eq!(
+            session_location(&agent, &cwd, None).unwrap(),
+            cwd.join("local")
+        );
+        assert_eq!(
+            session_location(&agent, &cwd, Some("env".into())).unwrap(),
+            cwd.join("env")
+        );
+        assert!(session_location(&agent, &cwd, Some("//untrusted/share".into())).is_err());
+        assert!(session_location(&agent, Path::new("relative"), None).is_err());
+    }
     #[test]
     fn private_profile_overrides_inherited_terminal_storage() {
         let dir = tempfile::tempdir().unwrap();

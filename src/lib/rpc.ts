@@ -6,17 +6,21 @@ type Pending = {
 };
 
 // No positional queue: Pi may interleave an extension dialog, responses and session events.
+export class RejectedCommand extends Error {}
+
 export class Rpc {
   private next = 0;
   private pending = new Map<string, Pending>();
   private write: (record: Wire) => Promise<void>;
   private closed = false;
 
-  constructor(write: (record: Wire) => Promise<void>) {
+  private timeout: number;
+  constructor(write: (record: Wire) => Promise<void>, timeout = 30000) {
     this.write = write;
+    this.timeout = timeout;
   }
 
-  call<T = void>(type: string, args: Record<string, unknown> = {}, timeout = 30_000): Promise<T> {
+  call<T = void>(type: string, args: Record<string, unknown> = {}, timeout = this.timeout): Promise<T> {
     if (this.closed) return Promise.reject(Error('Pi не подключён'));
     const id = String(++this.next);
     return new Promise<T>((resolve, reject) => {
@@ -43,7 +47,7 @@ export class Rpc {
     clearTimeout(req.timer);
     this.pending.delete(record.id);
     if (record.success) req.resolve(record.data);
-    else req.reject(Error(String(record.error || 'Ошибка команды Pi')));
+    else req.reject(new RejectedCommand(String(record.error || 'Ошибка команды Pi')));
   }
 
   close() {

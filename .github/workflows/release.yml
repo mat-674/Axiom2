@@ -18,6 +18,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 26
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: link/go.mod
+          cache-dependency-path: link/go.sum
+      - run: go test ./...
+        working-directory: link
       - run: node scripts/release.mjs check
       - run: npm install --global pnpm@11.28.5
       - run: pnpm install --frozen-lockfile

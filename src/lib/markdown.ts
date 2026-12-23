@@ -13,7 +13,19 @@ md.renderer.rules.link_open = (tokens, i, _options, env) => {
 };
 md.renderer.rules.link_close = (_tokens, _i, _options, env) => (env.external ? '</button>' : '</span>');
 
-export const markdown = (source: string) => md.render(source);
+// The controls live outside the scrollable pre, and carry no duplicate code.
+// A single delegated handler on the thread handles all visible snippets.
+const fence = md.renderer.rules.fence!;
+md.renderer.rules.fence = (tokens, i, options, env, renderer) => {
+  const pre = fence(tokens, i, options, env, renderer);
+  if (!env.controls) return pre;
+  const language = md.utils.escapeHtml(tokens[i].info.trim().split(/\s+/, 1)[0].slice(0, 24));
+  return `<div class="snippet"><div class="code-bar"><span class="ellipsis">${language || 'Код'}</span>` +
+    '<button type="button" class="wrap" aria-pressed="false" aria-label="Перенос строк">Перенос</button>' +
+    '<button type="button" aria-label="Скопировать код" aria-live="polite">Копировать</button></div>' + pre + '</div>\n';
+};
+
+export const markdown = (source: string, controls = false) => md.render(source, { controls });
 
 // Parse together (references can appear later), but keep unchanged DOM blocks mounted.
 export function markdownBlocks(source: string) {

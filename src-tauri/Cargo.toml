@@ -1,8 +1,13 @@
 [package]
 name = "axiom2"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 license = "MIT"
+
+[lib]
+name = "axiom2_lib"
+path = "src/mobile.rs"
+crate-type = ["cdylib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -10,11 +15,11 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
-portable-pty = "0.9"
 dunce = "1"
 same-file = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+serde_yaml_ng = "0.10"
 tokio = { version = "1", features = ["process", "rt-multi-thread", "macros", "io-util", "sync", "time"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }
 tempfile = "3"
@@ -25,6 +30,13 @@ sha2 = "0.11"
 ring = "0.17"
 base64 = "0.22"
 zip = { version = "9.10", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+libc = "0.2"
+jni = "0.21"
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+portable-pty = "0.9"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"

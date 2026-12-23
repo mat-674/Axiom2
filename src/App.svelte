@@ -1,7 +1,10 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
+  import { onBackButtonPress } from '@tauri-apps/api/app';
   import {
+    ArrowLeft,
     ArrowRight,
+    ArrowUpRight,
     Box,
     ChevronDown,
     ChevronRight,
@@ -14,6 +17,7 @@
     GitPullRequest,
     LoaderCircle,
     Menu,
+    MonitorSmartphone,
     MessageSquare,
     Moon,
     Network,
@@ -32,24 +36,109 @@
   } from '@lucide/svelte';
   import { ws } from './lib/workspace.svelte.ts';
   import { applyFonts } from './lib/typography.svelte.ts';
-  import { foldAway, moveDock, railChange, selection, settleInterface, sweep } from './lib/motion.ts';
+  import { foldAway, menuSlide, moveDock, phone, railChange, selection, settleInterface, sweep, swipeAway } from './lib/motion.ts';
   import { panel, toggleTerminal, resetTerminal } from './lib/terminal.svelte.ts';
   import { basename } from './lib/types.ts';
-  import Settings from './components/Settings.svelte';
-  import { dialogs } from './components/Modal.svelte';
+  import Modal, { dialogs } from './components/Modal.svelte';
+  import Devices from './components/Devices.svelte';
+  import Remote from './components/Remote.svelte';
+  import Connection from './components/Connection.svelte';
+  import MobileHome from './components/MobileHome.svelte';
+  import MobileSky from './components/MobileSky.svelte';
+  import { devices as link, needsReview, transferLabel } from './lib/devices.svelte.ts';
+  import { vmState } from './lib/mobile-vm.ts';
+  import './mobile.css';
   import SidebarRow from './components/SidebarRow.svelte';
   import Question from './components/Question.svelte';
   import Composer from './components/Composer.svelte';
   import Signature from './components/Signature.svelte';
   import Universe from './components/Universe.svelte';
-  import Thread from './components/Thread.svelte';
   import TokenUsage from './components/TokenUsage.svelte';
 
-  let collapsed = $state(false);
+  let narrow = $state(phone.matches);
+  let starting = $state(true);
+  let collapsed = $state(phone.matches);
+  const menuOpen = $derived(narrow && !collapsed);
+  let projectName = $state('');
+  const remote = $derived(!!link.selected);
+  const vm = $derived(vmState(ws.runtimes));
+  const device = $derived(link.device);
+  const canCreate = $derived(remote ? link.grant >= 2 && !!link.list.length : ws.local);
+  const blocked = $derived(ws.changing || (remote && !link.available));
+  const inChat = $derived(!!link.chatId || link.selecting);
+  const attention = $derived(link.attention);
+  const incoming = $derived(link.transfers.find(needsReview));
+  let showLinux = $state(false);
+  function closeSearch() {
+    query = '';
+    showSearch = false;
+  }
+  function closeRail() {
+    if (!narrow) return;
+    collapsed = true;
+    closeSearch();
+  }
+  function dismissMenu() {
+    if (showSearch) closeSearch();
+    else closeRail();
+  }
+  function openSettings(section: 'general' | 'providers' | 'extensions') {
+    closeRail();
+    settings = section;
+  }
+  function returnHere() {
+    link.local();
+    closeRail();
+  }
+  function backToParent() {
+    if (inChat) link.browse();
+    else returnHere();
+  }
+  function devices() {
+    showLinux = false;
+    ws.devicesOpen = true;
+    closeRail();
+  }
+  function localPi() {
+    if (!ws.runtimes.android) return openSettings('general');
+    devices();
+    showLinux = true;
+  }
+  $effect(() => {
+    if (!ws.devicesOpen) showLinux = false;
+  });
+  function folder() {
+    if (remote) {
+      devices();
+      return;
+    }
+    closeRail();
+    void ws.chooseFolder();
+  }
+  function terminal() {
+    if (remote || !ws.local) {
+      devices();
+      return;
+    }
+    closeRail();
+    toggleTerminal();
+  }
+  function createProject() {
+    const name = projectName.trim();
+    if (!name || name === '.' || name === '..' || /[\\/:]/.test(name)) return;
+    ws.projectPicker = false;
+    projectName = '';
+    void ws.connect('/work/projects/' + name);
+  }
   let sliding = $state(false);
   let shell: HTMLDivElement;
   let lastRail = false;
   $effect.pre(() => {
+    if (narrow) {
+      lastRail = collapsed;
+      sliding = false;
+      return;
+    }
     if (collapsed === lastRail) return;
     const hide = (lastRail = collapsed);
     sliding = true;
@@ -62,8 +151,42 @@
   let query = $state('');
   let showSearch = $state(false);
   let search = $state<HTMLInputElement>();
-  const chat = $derived(ws.active);
+  const chat = $derived(remote ? link.chat : ws.active);
+  // A worker can be serving another device or in the middle of a turn.
+  // Refresh only idle workers, one catalog operation per worker at a time.
+  // Cold starts already read the latest profile and proxy route.
+  $effect(() => {
+    const revision = ws.proxyRevision;
+    const added = ws.addedProvider;
+    if ((!revision && !added) || ws.changing) return;
+    for (const project of ws.projects) {
+      for (const worker of project.chats) {
+        if (worker.addedProvider === added && worker.proxyRevision === revision) continue;
+        if (worker.ready && !worker.busy)
+          void worker.refreshCatalog(worker.addedProvider !== added ? 'providers' : 'proxy');
+      }
+    }
+  });
+  // Load Markdown on the first conversation, before the first send gesture.
+  let Thread = $state.raw<typeof import('./components/Thread.svelte').default>();
+  let loadFailed = $state(false);
+  $effect(() => {
+    if (!chat || Thread) return;
+    void import('./components/Thread.svelte').then(
+      (module) => (Thread = module.default),
+      () => (loadFailed = true),
+    );
+  });
   const empty = $derived(!chat?.rows.length && !chat?.streaming.length && !chat?.running);
+  let launchSeconds = $state(0);
+  $effect(() => {
+    const start = chat?.mobileStart;
+    if (!start) return;
+    const tick = () => (launchSeconds = Math.max(0, Math.floor((Date.now() - start) / 1000)));
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => clearInterval(timer);
+  });
   const status = $derived(
     Object.values(chat?.statuses ?? {})
       .filter(Boolean)
@@ -93,7 +216,7 @@
     const form = dock?.querySelector<HTMLElement>('.compose');
     const prev = last;
     last = form ? { form, empty } : undefined;
-    if (form && prev?.form === form && prev.empty !== empty) {
+    if (!narrow && form && prev?.form === form && prev.empty !== empty) {
       void moveDock(form, !empty).then((glide) => {
         if (glide) glide.id = 'composer:travel';
       });
@@ -137,6 +260,7 @@
       return tick();
     };
     if (
+      narrow ||
       changingLight ||
       !document.startViewTransition ||
       matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -157,15 +281,29 @@
       if (changingLight === change) changingLight = undefined;
     });
   }
-  const providers = () => (settings = 'providers');
+  const providers = () => {
+    if (remote) {
+      ws.notify('Провайдеры настраиваются на устройстве выполнения.');
+      return;
+    }
+    openSettings('providers');
+  };
   function newChat() {
+    closeRail();
+    if (remote) {
+      if (blocked) return;
+      const project = link.project ?? link.list[0];
+      if (project && device?.remote && device.remote >= 2)
+        void link.open(project.id, undefined, undefined, true);
+      return;
+    }
     if (ws.changing) return;
     if (!ws.project) return ws.chooseFolder();
     query = '';
     const previous = chat;
     void ws.switchChat(ws.project);
     // New editors focus on mount. A slow connection must not steal focus back.
-    if (ws.active === previous) document.getElementById('prompt')?.focus({ preventScroll: true });
+    if (!narrow && ws.active === previous) document.getElementById('prompt')?.focus({ preventScroll: true });
   }
   async function focusSearch() {
     collapsed = false;
@@ -178,15 +316,14 @@
     if (event.defaultPrevented || document.querySelector('dialog[open]:not([inert])')) return;
     if (event.ctrlKey && event.code === 'Backquote' && !event.altKey) {
       event.preventDefault();
-      if (!event.repeat) toggleTerminal();
+      if (!event.repeat) terminal();
       return;
     }
     if (event.target instanceof Element && event.target.closest('.xterm')) return;
     if (event.key === 'Escape') {
-      if (showSearch) {
-        showSearch = false;
-        query = '';
-      } else if (chat?.running) void chat.abort();
+      if (menuOpen) dismissMenu();
+      else if (showSearch) closeSearch();
+      else if (chat?.running) void chat.abort();
       return;
     }
     if (!event.ctrlKey && !event.metaKey) return;
@@ -197,7 +334,7 @@
         break;
       case 'KeyO':
         event.preventDefault();
-        void ws.chooseFolder();
+        folder();
         break;
       case 'KeyK':
         event.preventDefault();
@@ -205,11 +342,12 @@
         break;
       case 'KeyB':
         event.preventDefault();
-        collapsed = !collapsed;
+        if (menuOpen) closeRail();
+        else collapsed = !collapsed;
         break;
       case 'Comma':
         event.preventDefault();
-        settings = 'general';
+        openSettings('general');
         break;
     }
   }
@@ -221,8 +359,82 @@
     return new Date(ms).toLocaleDateString('ru', { month: 'short', day: 'numeric' });
   }
   $effect.pre(applyFonts);
+  // Use the smallest actual viewport, not a keyboard height subtracted from
+  // a WebView which Android may already have resized. Native bounds are px.
+  $effect(() => {
+    const view = window.visualViewport;
+    if (!narrow) return;
+    const reset = () => {
+      shell.style.removeProperty('--view-height');
+      shell.style.removeProperty('--view-top');
+    };
+    const fit = () => {
+      if (view && Math.abs(view.scale - 1) > 0.01) return reset();
+      const native = (window as Window & { __axiomBounds?: number[] }).__axiomBounds;
+      const scale = window.devicePixelRatio || 1;
+      let height = Math.min(window.innerHeight, view?.height || window.innerHeight);
+      // Ignore a stale packet from before a rotation or split-screen change.
+      if (native && native[1] > 0 && Math.abs(native[0] / scale - innerWidth) < 3)
+        height = Math.min(height, native[1] / scale);
+      if (!height) return reset();
+      shell.style.setProperty('--view-height', `${height}px`);
+      shell.style.setProperty(
+        '--view-top',
+        `${Math.max(0, Math.min(view?.offsetTop || 0, innerHeight - height))}px`,
+      );
+    };
+    let frame = 0;
+    const schedule = () => {
+      frame ||= requestAnimationFrame(() => {
+        frame = 0;
+        fit();
+      });
+    };
+    fit();
+    view?.addEventListener('resize', schedule);
+    view?.addEventListener('scroll', schedule);
+    window.addEventListener('resize', schedule);
+    window.addEventListener('axiom-viewport', schedule);
+    return () => {
+      cancelAnimationFrame(frame);
+      view?.removeEventListener('resize', schedule);
+      view?.removeEventListener('scroll', schedule);
+      window.removeEventListener('resize', schedule);
+      window.removeEventListener('axiom-viewport', schedule);
+      reset();
+    };
+  });
+  // Unregister at the root so Android can background the app normally.
+  const overlay = $derived(menuOpen || dialogs.size > 0);
+  const handleBack = $derived(ws.runtimes.android && (overlay || panel.visible || (narrow && remote)));
+  $effect(() => {
+    if (!handleBack) return;
+    let active = true;
+    const listener = onBackButtonPress(() => {
+      if (!active) return;
+      const dialog = [...dialogs].reverse().find((d) => d.open && !d.inert);
+      if (dialog) dialog.dispatchEvent(new Event('cancel', { cancelable: true }));
+      else if (menuOpen) dismissMenu();
+      else if (dialogs.size) return; // still dismissing the previous sheet
+      else if (panel.visible) panel.visible = false;
+      else if (narrow && remote) backToParent();
+    }).catch(console.warn);
+    return () => {
+      active = false;
+      void listener.then((handle) => handle?.unregister()).catch(console.warn);
+    };
+  });
   onMount(() => {
-    void ws.init();
+    void ws.init().then(() => {
+      starting = false;
+      return link.start();
+    });
+    const change = () => {
+      narrow = phone.matches;
+      collapsed = narrow;
+    };
+    phone.addEventListener('change', change);
+    return () => phone.removeEventListener('change', change);
   });
 </script>
 
@@ -237,32 +449,55 @@
   }}
 />
 <div class="shell" class:light class:collapsed class:sliding bind:this={shell}>
-  <Universe
-    {light}
-    reading={!empty && !!ws.cwd}
-    covered={dialogs.size > 0 || (panel.visible && panel.maximized)}
-  />
+  {#if !narrow}<Universe {light} reading={!empty && !!chat} covered={overlay || (panel.visible && panel.maximized)} />{/if}
   {#if !collapsed || sliding}
-    <aside class="sidebar" inert={collapsed}>
+    {#if narrow}<button class="rail-shade" tabindex="-1" aria-label="Скрыть панель" onclick={closeRail} transition:menuSlide|global={true}></button>{/if}
+    <aside class="sidebar" aria-label="Меню" inert={collapsed} use:swipeAway={closeRail} transition:menuSlide={narrow}>
       <div class="brand">
         <img src="/axiom.svg" width="27" height="27" alt="" /><span>Axiom<sup>2</sup></span>
         <div class="grow"></div>
-        <button
-          title="Свернуть панель · Ctrl+B"
-          class="icon"
-          aria-label="Свернуть панель"
-          onclick={() => (collapsed = true)}
-        >
-          <PanelLeftClose size={17} />
-        </button>
+        {#if narrow}
+          <button class="icon" aria-label="Переключить тему" onclick={toggleTheme}>
+            {#if light}<Sun size={18} />{:else}<Moon size={18} />{/if}
+          </button>
+          <button class="icon" aria-label="Закрыть меню" onclick={closeRail}><X size={20} /></button>
+        {:else}
+          <button
+            title="Свернуть панель · Ctrl+B"
+            class="icon"
+            aria-label="Свернуть панель"
+            onclick={() => (collapsed = true)}
+          >
+            <PanelLeftClose size={17} />
+          </button>
+        {/if}
       </div>
-      <nav use:sweep>
-        <button class="new" disabled={ws.changing} onclick={newChat}>
-          <SquarePen size={16} /> Новый чат <kbd>Ctrl N</kbd>
+      <nav class="navigation" use:sweep>
+        <button class="device" onclick={devices} title="Устройства">
+          <MonitorSmartphone size={16} /><span class="ellipsis">
+            {device?.name || 'Устройства'}
+          </span>{#if attention}<span
+              class="term-count"
+            >
+              !
+            </span>{:else if device}<kbd>{device.via || 'Офлайн'}</kbd>{/if}
+          {#if narrow}
+            {#if device}<small class:connected={!!device.via}>{device.via || 'Нет связи'}</small>{/if}
+            <ChevronRight size={16} />
+          {/if}
         </button>
-        <button disabled={ws.changing} onclick={() => ws.chooseFolder()}>
-          <FolderPlus size={16} /> Открыть папку <kbd>Ctrl O</kbd>
-        </button>
+        {#if remote && !narrow}<button onclick={returnHere}>
+            <ArrowRight size={16} /> На это устройство
+          </button>{/if}
+        {#if canCreate && !(narrow && showSearch)}
+          <button class="new" disabled={blocked} onclick={newChat}>
+            <SquarePen size={16} /> Новый чат <kbd>Ctrl N</kbd>
+          </button>
+          {#if !remote && !narrow}<button disabled={ws.changing} onclick={folder}>
+              <FolderPlus size={16} />
+              {ws.runtimes.android ? 'Создать проект' : 'Открыть папку'} <kbd>Ctrl O</kbd>
+            </button>{/if}
+        {/if}
         {#if showSearch}
           <div class="search">
             <Search size={15} /><input
@@ -270,125 +505,185 @@
               placeholder="Поиск чатов"
               bind:this={search}
               bind:value={query}
-            /><button
-              class="icon"
-              aria-label="Закрыть поиск"
-              onclick={() => {
-                query = '';
-                showSearch = false;
-              }}
-            >
+            /><button class="icon" aria-label="Закрыть поиск" onclick={closeSearch}>
               <X size={14} />
             </button>
           </div>
-        {:else if ws.cwd}
-          <button onclick={focusSearch}><Search size={16} /> Поиск чатов <kbd>Ctrl K</kbd></button>
+        {:else if chat || (remote && link.list.length)}
+          <button class="find" aria-label="Поиск чатов" onclick={focusSearch}>
+            <Search size={17} />{#if !narrow || !canCreate}Поиск чатов <kbd>Ctrl K</kbd>{/if}
+          </button>
         {/if}
       </nav>
       <div class="projects">
-        <div class="section-title">
-          Проекты<button
-            class="icon"
-            aria-label="Добавить проект"
-            disabled={ws.changing}
-            onclick={() => ws.chooseFolder()}
-          >
-            <Plus size={15} />
-          </button>
-        </div>
-        {#each folders as { path, project } (path)}
-          {@const expanded = project && (project.expanded || !!query)}
-          <SidebarRow
-            {path}
-            {project}
-            onclick={() => {
-              if (project && project === ws.project) project.expanded = !project.expanded;
-              else void ws.connect(path);
-            }}
-            onremove={() => {
-              query = '';
-              showSearch = false;
-            }}
-          >
-            {#if expanded}<ChevronDown size={13} /><FolderOpen size={16} />
-            {:else}<ChevronRight size={13} /><Folder size={16} />{/if}
-            <span class="ellipsis grow">{basename(path)}</span>
-          </SidebarRow>
-          {#if project && expanded}
-            <div class="tree" use:selection={project === ws.project ? chat?.id : undefined}>
-              {#each project.entries.filter((s) => s.title
-                  .toLowerCase()
-                  .includes(query.toLowerCase())) as entry (entry.key)}
-                <SidebarRow {path} {project} {entry} onclick={() => ws.switchChat(project, entry)}>
-                  <span class="ellipsis grow">{entry.title}</span>
-                  {#if entry.session && !entry.chat?.indicator}<small>
-                      {time(entry.session.modified)}
-                    </small>{/if}
-                </SidebarRow>
-              {:else}{#if query}<p>Ничего не найдено</p>{/if}{/each}
-              {#if project.more}<button class="link compact" onclick={() => project.list(true)}>
-                  Ещё чаты
-                </button>{/if}
+        {#if remote}<Remote {query} {closeRail} />{:else if ws.local}
+          <div class="section-title">
+            Проекты<button class="icon" aria-label="Добавить проект" disabled={ws.changing} onclick={folder}>
+              {#if narrow}<FolderPlus size={16} />{ws.runtimes.android ? 'Создать' : 'Открыть'}{:else}<Plus
+                  size={15}
+                />{/if}
+            </button>
+          </div>
+          {#each folders as { path, project } (path)}
+            {@const expanded = project && (project.expanded || !!query)}
+            <SidebarRow
+              {path}
+              {project}
+              onclick={() => {
+                if (project && project === ws.project) project.expanded = !project.expanded;
+                else {
+                  closeRail();
+                  void ws.connect(path);
+                }
+              }}
+              onremove={closeSearch}
+              manage={devices}
+            >
+              {#if expanded}<ChevronDown size={13} /><FolderOpen size={16} />
+              {:else}<ChevronRight size={13} /><Folder size={16} />{/if}
+              <span class="ellipsis grow">{basename(path)}</span>
+            </SidebarRow>
+            {#if project && expanded}
+              <div class="tree" use:selection={project === ws.project ? chat?.id : undefined}>
+                {#each project.entries.filter((s) => s.title
+                    .toLowerCase()
+                    .includes(query.toLowerCase())) as entry (entry.key)}
+                  <SidebarRow
+                    {path}
+                    {project}
+                    {entry}
+                    onclick={() => {
+                      closeRail();
+                      void ws.switchChat(project, entry);
+                    }}
+                  >
+                    <span class="ellipsis grow">{entry.title}</span>
+                    {#if entry.session && !entry.chat?.indicator}<small>
+                        {time(entry.session.modified)}
+                      </small>{/if}
+                  </SidebarRow>
+                {:else}{#if query}<p>Ничего не найдено</p>{/if}{/each}
+                {#if project.more}<button class="link compact" onclick={() => project.list(true)}>
+                    Ещё чаты
+                  </button>{/if}
+              </div>
+            {/if}
+          {/each}
+          {#if !ws.recent.length && !ws.cwd}
+            <div class="no-projects">
+              <CornerDownRight size={14} />
+              <p>Здесь появятся папки<br />и история чатов</p>
             </div>
           {/if}
-        {/each}
-        {#if !ws.recent.length && !ws.cwd}
-          <div class="no-projects">
-            <CornerDownRight size={14} />
-            <p>Здесь появятся папки<br />и история чатов</p>
-          </div>
+        {:else}
+          {#if narrow && link.state?.devices.length}
+            <div class="section-title">Мои устройства</div>
+            {#each link.state.devices as peer (peer.key)}
+              <button
+                class="folder"
+                disabled={!peer.via || !peer.remote}
+                onclick={() => {
+                  closeRail();
+                  link.choose(peer.key);
+                }}
+              >
+                <MonitorSmartphone size={16} /><span class="ellipsis grow">{peer.name}</span>
+                <small>{!peer.via ? 'Офлайн' : peer.remote ? peer.via : 'Нет доступа'}</small>
+              </button>
+            {/each}
+          {/if}
+          <p class="peer-empty">Локальный Pi выключен</p>
         {/if}
       </div>
       <nav class="bottom" use:sweep>
-        <button
-          class:terminalActive={panel.visible}
-          aria-pressed={panel.visible}
-          aria-label="Терминал"
-          onclick={toggleTerminal}
-        >
-          <SquareTerminal size={16} /> Терминал {#if panel.count}<span
-              class="term-count"
-              class:marked={panel.dirty}
-            >
-              {panel.count}
-            </span>{/if}<kbd>Ctrl `</kbd>
-        </button>
-        <button onclick={providers}><Box size={16} /> Провайдеры</button>
-        <button onclick={() => (settings = 'extensions')}><Puzzle size={16} /> Расширения</button>
-        <button onclick={() => (settings = 'general')}>
+        {#if narrow && remote}
+          <button onclick={returnHere}>
+            <ArrowRight size={16} /> На это устройство
+          </button>
+        {:else if !remote && ws.local}
+          <button
+            class:terminalActive={panel.visible}
+            aria-pressed={panel.visible}
+            aria-label="Терминал"
+            onclick={terminal}
+          >
+            <SquareTerminal size={16} /> Терминал {#if panel.count}<span
+                class="term-count"
+                class:marked={panel.dirty}
+              >
+                {panel.count}
+              </span>{/if}<kbd>Ctrl `</kbd>
+          </button>
+          <button onclick={providers}><Box size={16} /> Провайдеры</button>
+          <button onclick={() => openSettings('extensions')}>
+            {#if ws.packageTask}<LoaderCircle class="spin" size={16} />{:else}<Puzzle size={16} />{/if} Расширения
+          </button>
+        {/if}
+        <button onclick={() => openSettings('general')}>
           <Settings2 size={16} /> Настройки <kbd>Ctrl ,</kbd>
         </button>
       </nav>
     </aside>
   {/if}
-  <main>
-    <header>
-      {#if collapsed}<button
-          class="icon"
-          title="Раскрыть панель · Ctrl+B"
-          aria-label="Раскрыть панель"
-          onclick={() => (collapsed = false)}
-        >
-          <PanelLeftOpen size={18} />
-        </button>{/if}
-      {#if ws.cwd}
-        <button class="crumb" title={ws.cwd} disabled={ws.changing} onclick={() => ws.chooseFolder()}>
-          <Folder size={15} /><span class="ellipsis">{basename(ws.cwd)}</span>
-        </button><ChevronRight size={13} />{#key chat?.title}<span class="ellipsis title">
-            {chat?.title}
-          </span>{/key}
-      {:else}<span class="title">Рабочая область</span>{/if}
-      <div class="grow"></div>
-      {#if collapsed}<button
+  <main inert={menuOpen} class:reading={!!chat && !empty}>
+    <header class:attention>
+      {#if narrow}
+        {#if remote}
+          <button class="icon" aria-label={inChat ? 'К чатам устройства' : 'На это устройство'} onclick={backToParent}>
+            <ArrowLeft size={21} />
+          </button>
+        {:else}
+          <button class="icon" aria-label="Открыть меню" disabled={starting} aria-expanded={menuOpen} onclick={() => (collapsed = false)}>
+            <Menu size={21} />
+          </button>
+        {/if}
+        {#if remote || ws.cwd}
+          <button
+            class="context"
+            aria-label={remote ? 'Открыть меню' : 'Проекты и чаты'}
+            aria-describedby="current-context"
+            aria-expanded={menuOpen}
+            onclick={() => (collapsed = false)}
+          >
+            <small class="ellipsis">{remote ? link.project?.name || 'Устройство' : basename(ws.cwd)}</small>
+            <span class="context-title" id="current-context">
+              <span class="ellipsis">{chat?.title || device?.name || 'Проекты'}</span>
+              <ChevronDown size={14} />
+            </span>
+          </button>
+        {:else}<span class="title wordmark">Axiom<sup>2</sup></span>{/if}
+      {:else}
+        {#if collapsed}<button
+            class="icon"
+            title="Раскрыть панель · Ctrl+B"
+            aria-label="Раскрыть панель"
+            onclick={() => (collapsed = false)}
+          >
+            <PanelLeftOpen size={18} />
+          </button>{/if}
+        {#if remote}
+          <button class="crumb" onclick={devices}>
+            <MonitorSmartphone size={15} /><span class="ellipsis">{device?.name}</span>
+          </button><ChevronRight size={13} /><span class="ellipsis title">{chat?.title || 'Проекты'}</span>
+        {:else if ws.cwd}
+          <button class="crumb" title={ws.cwd} disabled={ws.changing} onclick={folder}>
+            <Folder size={15} /><span class="ellipsis">{basename(ws.cwd)}</span>
+          </button><ChevronRight size={13} />{#key chat?.title}<span class="ellipsis title">
+              {chat?.title}
+            </span>{/key}
+        {:else}<span class="title">Рабочая область</span>{/if}
+      {/if}
+      {#if !narrow || (!remote && !ws.cwd)}<div class="grow"></div>{/if}
+      {#if (collapsed || narrow) && !remote && ws.local && !(narrow && starting)}<button
           class="icon"
           aria-pressed={panel.visible}
           title="Терминал · Ctrl+`"
           aria-label="Терминал"
-          onclick={toggleTerminal}
+          onclick={terminal}
         >
           <SquareTerminal size={16} />
         </button>{/if}
-      {#if ws.cwd}
+      {#if ws.cwd && !remote && !ws.runtimes.android && !narrow}
         <button
           class="icon"
           title="MCP и индекс проекта"
@@ -398,30 +693,49 @@
           {#if ws.indexing === ws.cwd}<LoaderCircle class="spin" size={16} />{:else}<Network size={16} />{/if}
         </button>
       {/if}
-      <button
-        class="status"
-        title={`${ws.runtime === 'bundled' ? 'Встроенный Pi' : 'Системный Pi'} · ${ws.profileName}`}
-        onclick={() => (settings = 'general')}
-      >
-        <span class:online={ws.ready} class:pending={ws.connecting}></span>
-        {ws.connecting
-          ? 'Подключение'
-          : ws.ready
-            ? 'Pi подключён'
-            : ws.runtime === 'system'
-              ? 'Системный Pi'
-              : 'Встроенный Pi'}
-      </button>
+      {#if narrow && starting}
+        <LoaderCircle class="spin" size={17} />
+      {:else if remote}
+        {#key link.selected}<Connection open={devices} />{/key}
+      {:else if !ws.local || ws.runtimes.android}
+        <button class="status" onclick={!attention && ws.runtimes.android && (ws.local || ws.runtimes.starting || vm.error) ? localPi : devices}>
+          {#if ws.runtimes.starting || ws.connecting}<LoaderCircle class="spin" size={15} />
+          {:else if vm.error}<CircleAlert size={16} />
+          {:else if narrow && !ws.local}<MonitorSmartphone size={17} />{:else}<span class:online={ws.local}></span>{/if}
+          {ws.runtimes.stopping ? 'Остановка' : ws.runtimes.starting ? vm.percent == null ? 'Запуск…' : `Pi · ${vm.percent}%` : ws.local ? ws.connecting ? 'Запуск Pi' : ws.ready ? 'Pi онлайн' : 'Alpine' : vm.error ? 'Ошибка Pi' : 'Устройства'}
+        </button>
+      {:else}
+        <button
+          class="status"
+          title={`${ws.runtime === 'bundled' ? 'Встроенный Pi' : 'Системный Pi'} · ${ws.profileName}`}
+          onclick={() => (settings = 'general')}
+        >
+          <span class:online={ws.ready} class:pending={ws.connecting}></span>
+          {ws.connecting
+            ? 'Подключение'
+            : ws.ready
+              ? 'Pi подключён'
+              : ws.runtime === 'system'
+                ? 'Системный Pi'
+                : 'Встроенный Pi'}
+        </button>
+      {/if}
+      {#if narrow && canCreate && (remote ? !!link.project && !!chat : !!ws.cwd)}
+        <button class="icon" aria-label="Новый чат" disabled={blocked} onclick={newChat}>
+          <SquarePen size={18} />
+        </button>
+      {/if}
       <button
         bind:this={themeSwitch}
         class="icon"
+        hidden={narrow}
         title="Переключить тему"
         aria-label="Переключить тему"
         onclick={toggleTheme}
       >
         {#if light}<Sun size={16} />{:else}<Moon size={16} />{/if}
       </button>
-      {#if collapsed}<button
+      {#if collapsed && !narrow}<button
           class="icon"
           title="Настройки"
           aria-label="Настройки"
@@ -430,15 +744,41 @@
           <Menu size={17} />
         </button>{/if}
     </header>
+    {#if incoming && !ws.devicesOpen}
+      <button class="incoming" onclick={devices}>
+        <MonitorSmartphone size={17} /><span class="ellipsis">{transferLabel(incoming)} · {incoming.name} ← {link.state?.devices.find((p) => p.key === incoming?.key)?.name ?? incoming.key.slice(0, 8)}</span><ChevronRight size={16} />
+      </button>
+    {/if}
     <div
       class="workspace"
       class:covered={panel.visible && panel.maximized}
       inert={panel.visible && panel.maximized}
     >
-      {#if ws.error}
+      {#if remote && (link.problem || chat?.error)}<div class="banner problem">
+          <CircleAlert size={16} /><span class="grow">{link.problem || chat?.error}</span>
+          {#if !link.problem && chat?.retryDraft && chat.ready && chat.remoteControl}
+            <button class="ghost compact" disabled={blocked || chat.busy} onclick={() => chat?.submit()}>
+              <RotateCw size={13} /> Продолжить
+            </button>
+          {/if}
+          <button
+            class="icon"
+            aria-label="Закрыть ошибку"
+            onclick={() => {
+              link.problem = '';
+              if (chat) chat.error = '';
+            }}
+          >
+            <X size={15} />
+          </button>
+        </div>
+      {:else if !remote && ws.error}
         <div class="banner problem">
           <CircleAlert size={16} /><span class="grow">{ws.error}</span>
-          {#if chat && !ws.ready}<button class="ghost compact" onclick={() => chat?.focus()}>
+          {#if chat?.retryDraft && ws.ready}<button class="ghost compact" disabled={chat.busy} onclick={() => chat?.submit()}>
+              <RotateCw size={13} /> Продолжить
+            </button>
+          {:else if chat && !ws.ready}<button class="ghost compact" onclick={() => chat?.focus()}>
               <RotateCw size={13} /> Повторить
             </button>{/if}
           <button class="icon" aria-label="Закрыть ошибку" onclick={() => (ws.error = '')}>
@@ -446,14 +786,72 @@
           </button>
         </div>
       {/if}
-      {#if !chat}
+      {#if narrow && remote && !chat && link.chatId && link.waiting && device?.via && !link.problem}
+        <section class="intro opening" role="status">
+          <LoaderCircle class="spin" size={24} /><p>Открываем чат…</p>
+        </section>
+      {:else if narrow && !chat}
+        <MobileHome
+          {starting}
+          {devices}
+          {folder}
+          {providers}
+          projects={() => (collapsed = false)}
+          search={focusSearch}
+          linux={localPi}
+        />
+      {:else if remote && !chat}
+        <section class="intro">
+          <Signature />
+          <h1>{device?.name}</h1>
+          <p>
+            {!device?.via
+              ? 'Устройство не в сети'
+              : !device.remote
+                ? 'Доступ не выдан'
+                : link.waiting || (link.indexing && !link.list.length)
+                  ? 'Получаем чаты…'
+                  : link.list.length
+                    ? 'Выберите чат в списке проектов'
+                    : link.limited
+                      ? 'Разрешите все проекты в настройках доступа на устройстве выполнения.'
+                      : device.remote === 1
+                        ? 'Нет открытых чатов для просмотра.'
+                        : 'В этом профиле пока нет доступных проектов.'}
+          </p>
+          <div class="start-actions">
+            {#if link.list.length || link.folders}<button class="primary" onclick={() => (collapsed = false)}>
+                <PanelLeftOpen size={17} />{link.list.length ? 'Чаты устройства' : 'Открыть проект'}
+              </button>{/if}
+            {#if device?.via && device.remote && (link.problem || !link.list.length)}
+              <button class="secondary" onclick={() => link.refresh()}><RotateCw size={16} />Обновить</button>
+            {/if}
+            <button class="secondary" onclick={devices}>Устройства</button>
+          </div>
+        </section>
+      {:else if !remote && !ws.local}
+        <section class="intro">
+          <Signature />
+          <h1>Где запустить Pi?</h1>
+          <p>
+            {ws.runtimes.starting
+              ? vm.title
+              : vm.error || 'Подключитесь к другому устройству или включите локальный Pi.'}
+          </p>
+          <div class="start-actions">
+            <button class="primary" onclick={devices}><MonitorSmartphone size={17} />Устройства</button>
+            <button class="secondary" onclick={localPi}>Локальный Pi</button>
+          </div>
+        </section>
+      {:else if !chat}
         <section class="intro">
           <Signature />
           <h1>С чего начнём?</h1>
           <p>Откройте папку проекта, чтобы начать работу с Pi.</p>
           <div class="start-actions">
-            <button class="primary" onclick={() => ws.chooseFolder()}>
-              <FolderOpen size={17} /> Открыть проект
+            <button class="primary" onclick={folder}>
+              <FolderOpen size={17} />
+              {ws.runtimes.android ? 'Создать проект' : 'Открыть проект'}
             </button>
             <button class="secondary" onclick={providers}><Box size={17} /> Подключить модель</button>
           </div>
@@ -467,45 +865,68 @@
         <div class="footnote">
           Pi может изменять файлы и выполнять команды. Открывайте только доверенные проекты.
         </div>
-      {:else if !ws.ready && (!ws.connecting || chat.saved)}
+      {:else if !chat.ready && (remote || !chat.connecting || chat.saved)}
         <section class="intro">
-          {#if ws.connecting}<LoaderCircle class="spin" size={26} />
-            <p>Загружаем проект…</p>
+          {#if chat.connecting}<LoaderCircle class="spin" size={26} />
+            {#if chat.mobileStart}
+              <p>Открываем историю чата · {launchSeconds} с</p>
+              <button class="secondary" onclick={() => chat?.cancelStart()}>Отменить запуск Pi</button>
+            {:else}<p>Загружаем проект…</p>{/if}
           {:else}<h2>Нет соединения с Pi</h2>
-            <button class="secondary retry" onclick={() => chat?.focus()}>
+            <button
+              class="secondary retry"
+              onclick={() =>
+                remote && link.project ? link.open(link.project.id, link.chatId) : chat?.focus()}
+            >
               <RotateCw size={16} /> Переподключиться
             </button>{/if}
         </section>
       {:else}
         <section class="conversation" class:empty>
           {#if empty}
-            <Signature />
-            <h1 out:foldAway>Над чем поработаем?</h1>
+            {#if narrow}<MobileSky paused={chat.hasDraft || panel.visible} />{:else}<Signature />{/if}
+            <h1 out:foldAway>{narrow && remote && link.grant < 2 ? 'В чате пока нет сообщений' : 'Над чем поработаем?'}</h1>
+          {:else if Thread}
+            {#key chat.id}<Thread {chat} {narrow} />{/key}
+          {:else if loadFailed}
+            <div class="intro problem" role="alert">Не удалось загрузить ленту. Перезапустите Axiom2.</div>
           {:else}
-            {#key chat.id}<Thread {chat} />{/key}
+            <div class="intro" role="status"><LoaderCircle class="spin" size={24} />Загружаем чат…</div>
           {/if}
           <div class="dock measure" bind:this={dock}>
-            {#key chat.id}<Composer {chat} {providers} />{/key}
-            {#if empty}
-              <div class="suggestions" out:foldAway>
-                {#each shortcuts as item}
-                  <button
-                    onclick={() => {
-                      ws.draft = item.prompt;
-                      document.getElementById('prompt')?.focus();
-                    }}
-                  >
-                    <item.icon size={14} />{item.title}
-                  </button>
-                {/each}
-              </div>
+            {#if remote && link.grant < 2}<p class="remote-readonly">
+                Только просмотр
+              </p>
+            {:else}
+              <!-- Android may suspend the connection while its document picker is in front.
+                   Keep the file input mounted so the pending selection still has a destination. -->
+              {#key chat.id}<Composer {chat} {providers} {narrow} offline={remote && !link.available} />{/key}
+              {#if chat.mobileStart}
+                <button class="ghost compact" onclick={() => chat?.cancelStart()} aria-label="Отменить запуск Pi">
+                  <LoaderCircle class="spin" size={14} /> Запуск Pi · {launchSeconds} с · Отменить
+                </button>
+              {:else if empty && (!narrow || !chat.hasDraft)}
+                <div class="suggestions" out:foldAway>
+                  {#each shortcuts as item}
+                    <button
+                      onclick={() => {
+                        if (chat) chat.draft = item.prompt;
+                        document.getElementById('prompt')?.focus();
+                      }}
+                    >
+                      <item.icon size={14} />{item.title}
+                      {#if narrow}<ArrowUpRight size={16} />{/if}
+                    </button>
+                  {/each}
+                </div>
+              {/if}
             {/if}
           </div>
         </section>
         <div class="footnote">
           {#if chat.usage || chat.stats.tokens?.total}
-            <TokenUsage usage={chat.usage} stats={chat.stats} />
-          {:else if !status}
+            <TokenUsage usage={chat.usage} stats={chat.stats} compact={narrow} />
+          {:else if !status && (!narrow || !chat.model || chat.connecting)}
             <div class="ellipsis">
               {chat.connecting
                 ? 'Подключение…'
@@ -526,13 +947,35 @@
       {/await}
     {/if}
   </main>
-  {#if settings}{#key settings}<Settings
-        initial={settings}
-        close={() => (settings = null)}
-        {light}
-        {toggleTheme}
-      />{/key}{/if}
-  {#if chat?.dialogs.length}{#key `${chat.id}:${chat.dialogs[0].id}`}<Question
+  {#if ws.devicesOpen}<Devices engine={() => (settings = 'general')} {narrow} {showLinux} />{/if}
+  {#if ws.projectPicker}<Modal label="Проект в Alpine" close={() => (ws.projectPicker = false)}>
+      <form
+        class="project-name"
+        onsubmit={(e) => {
+          e.preventDefault();
+          createProject();
+        }}
+      >
+        <h3>Проект в Alpine</h3>
+        <label>
+          Имя папки в /work/projects<input placeholder="my-project" maxlength="60" bind:value={projectName} />
+        </label>
+        <button class="primary" disabled={!projectName.trim() || /[\\/:]/.test(projectName)}>
+          Создать или открыть
+        </button>
+        <button type="button" class="ghost" onclick={() => (ws.projectPicker = false)}>Отмена</button>
+      </form>
+    </Modal>{/if}
+  {#if settings}
+    {#await import('./components/Settings.svelte') then preferences}
+      {#key settings}<preferences.default initial={settings} close={() => (settings = null)} {light} {toggleTheme} {localPi} />{/key}
+    {:catch}
+      <Modal label="Настройки" close={() => (settings = null)}>
+        <button class="problem" onclick={() => (settings = null)}>Не удалось загрузить настройки. Закрыть</button>
+      </Modal>
+    {/await}
+  {/if}
+  {#if chat?.dialogs.length && (!remote || (device?.via && device.remote >= 2))}{#key `${chat.id}:${chat.dialogs[0].id}`}<Question
         {chat}
         question={chat.dialogs[0]}
       />{/key}{/if}

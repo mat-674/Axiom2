@@ -5,6 +5,20 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 const publicValue = (key) => Buffer.from(key.export({ format: 'jwk' }).x, 'base64url').toString('base64');
+function signingKey(pem) {
+  if (!pem?.trim())
+    throw Error(
+      'Missing AXIOM2_UPDATE_PRIVATE_KEY: set the environment secret in GitHub → Environments → release',
+    );
+  try {
+    return createPrivateKey(pem.trim().replace(/(?:\\r)?\\n/g, '\n'));
+  } catch {
+    throw Error(
+      'Invalid AXIOM2_UPDATE_PRIVATE_KEY: expected the complete Ed25519 PEM including BEGIN/END PRIVATE KEY',
+    );
+  }
+}
+
 const action = process.argv[2];
 if (action === 'keygen') {
   const { privateKey, publicKey } = generateKeyPairSync('ed25519');
@@ -27,7 +41,7 @@ if (action === 'keygen') {
   if (!/^[a-z0-9-]+\/[a-z0-9._-]+$/i.test(repo ?? '') || !/^[a-z0-9+/]{43}=$/i.test(key ?? ''))
     throw Error('Missing or invalid AXIOM2_UPDATE_REPO / AXIOM2_UPDATE_PUBLIC_KEY');
   if (action === 'sign') {
-    const privateKey = createPrivateKey(process.env.AXIOM2_UPDATE_PRIVATE_KEY);
+    const privateKey = signingKey(process.env.AXIOM2_UPDATE_PRIVATE_KEY);
     if (privateKey.asymmetricKeyType !== 'ed25519' || publicValue(createPublicKey(privateKey)) !== key)
       throw Error('Signing key does not match the public key');
     const name = `Axiom2_${version}_x64-setup.exe`;

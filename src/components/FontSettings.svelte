@@ -49,4 +49,18 @@
   select:last-child {
     width: 88px;
   }
+  @media (max-width: 480px) {
+    .font-row {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) 76px;
+      gap: 5px;
+    }
+    label {
+      overflow-wrap: anywhere;
+    }
+    .font-row select {
+      width: 100%;
+      padding: 8px 4px;
+    }
+  }
 </style>

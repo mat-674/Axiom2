@@ -3,6 +3,7 @@
 import { tick } from 'svelte';
 
 const reduce = matchMedia('(prefers-reduced-motion: reduce)');
+export const phone = matchMedia('(max-width: 720px), (pointer: coarse) and (max-width: 960px)');
 const settle = 'cubic-bezier(.19,.81,.21,1)';
 const glide = 'cubic-bezier(.33,.04,.16,1)';
 const running = new Set<Animation>();
@@ -127,7 +128,7 @@ function fitPaper(form: HTMLElement, scale: number, dy: number, time: number) {
 export function foldAway(node: HTMLElement) {
   const dy = node.matches('h1') ? -13 : 10;
   return {
-    duration: reduce.matches ? 0 : 120,
+    duration: reduce.matches || phone.matches ? 0 : 120,
     css: (t: number, u: number) => `opacity:${t * t * t};transform:translateY(${dy * u}px)`,
   };
 }
@@ -150,6 +151,7 @@ export function sendFrom(input: HTMLTextAreaElement) {
     if (!target.width || target.bottom < 56) return;
     // If the editor has already landed, lift the bubble in place instead.
     if (
+      phone.matches ||
       !first ||
       performance.now() - started > 430 ||
       source.height > 66 ||
@@ -197,6 +199,10 @@ export function putAway(node: HTMLElement, returning: () => boolean) {
 // A thread is introduced once, not again on every token or on Markdown commit.
 export function readThread(node: HTMLElement, live: boolean) {
   if (live || reduce.matches) return;
+  if (phone.matches) {
+    play(node, 'thread', [{ transform: 'translateY(6px)', opacity: 0.4 }, visible], 180);
+    return;
+  }
   const dy = 16;
   const rows = [...node.querySelectorAll<HTMLElement>('.history .measure > *')];
   const end = rows.slice(-7);
@@ -222,7 +228,7 @@ export function windUp(_node: HTMLElement) {
 }
 
 export async function expandTool(head: HTMLElement) {
-  if (reduce.matches) return;
+  if (reduce.matches || phone.matches) return;
   const row = head.parentElement!;
   const after: HTMLElement[] = [];
   for (let child = row.nextElementSibling; child && after.length < 12; child = child.nextElementSibling) {
@@ -344,7 +350,7 @@ export function portal(dialog: HTMLDialogElement, trigger: Element | null) {
   const anchor = dialog.querySelector('.results')
     ? document.querySelector('.controls .model')
     : trigger?.closest?.('button') || document.querySelector('.bottom button:last-child');
-  const rect = anchor?.getBoundingClientRect();
+  const rect = phone.matches ? undefined : anchor?.getBoundingClientRect();
   const dx = rect ? rect.left + rect.width / 2 - innerWidth / 2 : 0;
   const dy = rect ? rect.top + rect.height / 2 - innerHeight / 2 : 90;
   const large = dialog.classList.contains('large');
@@ -358,6 +364,13 @@ export function portal(dialog: HTMLDialogElement, trigger: Element | null) {
       dialog.close();
       dialog.setAttribute('aria-hidden', 'true');
     }
+    if (phone.matches) return {
+      duration: reduce.matches ? 0 : enter ? 295 : 195,
+      easing: (t: number) => enter ? 1 - (1 - t) ** 4 : t * t,
+      css: (t: number, u: number) => large
+        ? `opacity:${t};transform:translateX(${22 * u}px)`
+        : `transform:translateY(${100 * u}%)`,
+    };
     return {
       duration: reduce.matches ? 0 : enter ? (large ? 335 : 305) : large ? 210 : 184,
       css: (t: number, u: number) => {
@@ -368,11 +381,98 @@ export function portal(dialog: HTMLDialogElement, trigger: Element | null) {
   };
 }
 
+// A horizontal pull belongs to the drawer; only a sheet's handle owns a
+// vertical pull. Leave scrolling, text selection and Android's edges native.
+export function swipeAway(node: HTMLElement, close: () => void) {
+  const sheet = node instanceof HTMLDialogElement;
+  const axis = (event: PointerEvent) => sheet ? event.clientY : -event.clientX;
+  const cross = (event: PointerEvent) => sheet ? event.clientX : event.clientY;
+  let pointer: number | undefined;
+  let start = 0, across = 0, extent = 0, distance = 0;
+  let sample = 0, time = 0, speed = 0;
+  let recoil: Animation | undefined;
+  function down(e: PointerEvent) {
+    if (!phone.matches || !e.isPrimary || e.button || node.inert || !(e.target instanceof Element)) return;
+    if (sheet ? !e.target.closest('.pull') : e.pointerType === 'mouse' || e.target.closest('input,textarea,select,dialog')) return;
+    pointer = e.pointerId;
+    start = sample = axis(e);
+    across = cross(e);
+    time = e.timeStamp;
+    extent = distance = speed = 0;
+  }
+  function move(e: PointerEvent) {
+    if (pointer !== e.pointerId) return;
+    const pos = axis(e);
+    const delta = pos - start;
+    if (!extent) {
+      const dy = Math.abs(cross(e) - across);
+      if (Math.max(Math.abs(delta), dy) < 8) return;
+      if (delta < dy * 1.3 || delta <= 0) {
+        pointer = undefined;
+        return;
+      }
+      recoil?.cancel();
+      extent = sheet ? node.offsetHeight : node.offsetWidth;
+      node.setPointerCapture(pointer);
+    }
+    if (e.timeStamp > time) {
+      speed = (pos - sample) / (e.timeStamp - time);
+      sample = pos;
+      time = e.timeStamp;
+    }
+    distance = Math.min(extent, Math.max(0, delta));
+    if (!reduce.matches) node.style.translate = sheet ? `0 ${distance}px` : `${-distance}px 0`;
+  }
+  function end(e: PointerEvent) {
+    if (pointer !== e.pointerId || (e.type === 'lostpointercapture' && e.target !== node)) return;
+    pointer = undefined;
+    if (!extent) return;
+    const fling = distance > 30 && speed > 0.55 && e.timeStamp - time < 85;
+    const dismiss = e.type === 'pointerup' && (fling || distance > Math.min(140, extent * .32));
+    const offset = node.style.translate;
+    node.style.removeProperty('translate');
+    // Hand the remaining trip to Svelte's outro. A cancelled gesture just
+    // returns to its origin, with no synthetic click on the row underneath.
+    if (dismiss) close();
+    if (offset) recoil = play(node, 'pull', [{ translate: offset }, { translate: 'none' }],
+      dismiss ? (sheet ? 195 : 155) : 220,
+      dismiss ? (sheet ? 'cubic-bezier(.333,0,.667,.333)' : 'cubic-bezier(.333,1,.667,1)') : settle);
+  }
+  node.addEventListener('pointerdown', down);
+  node.addEventListener('pointermove', move);
+  node.addEventListener('pointerup', end);
+  node.addEventListener('pointercancel', end);
+  node.addEventListener('lostpointercapture', end);
+  return { destroy() {
+    recoil?.cancel();
+    node.removeEventListener('pointerdown', down);
+    node.removeEventListener('pointermove', move);
+    node.removeEventListener('pointerup', end);
+    node.removeEventListener('pointercancel', end);
+    node.removeEventListener('lostpointercapture', end);
+  } };
+}
+
+// No geometry reads or movement of the chat underneath the phone menu.
+export function menuSlide(node: HTMLElement, enabled: boolean) {
+  const shade = node.classList.contains('rail-shade');
+  return ({ direction }: { direction: 'in' | 'out' | 'both' } = { direction: 'in' }) => ({
+    duration: !enabled || reduce.matches ? 0 : direction === 'out' ? 155 : 230,
+    easing: (t: number) => 1 - (1 - t) ** 3,
+    css: (t: number, u: number) => shade ? `opacity:${t}` : `transform:translateX(${-100 * u}%)`,
+  });
+}
+
 // A drawer travels on the same axis as the space it frees. The folded rail is
 // retained only for its exit; hit testing and the destination layout switch now.
 export function railChange(shell: HTMLElement, closing: boolean, done: () => void) {
   const rail = shell.querySelector<HTMLElement>('.sidebar');
-  const sky = shell.querySelector<HTMLElement>('.universe')!;
+  const sky = shell.querySelector<HTMLElement>('.universe');
+  // Crossing from the phone layout mounts the desktop landscape on this tick.
+  if (!sky) {
+    done();
+    return;
+  }
   const width = sky.getBoundingClientRect().width;
   const x = rail?.getBoundingClientRect().left;
   const form = shell.querySelector<HTMLElement>('.compose');
@@ -486,8 +586,8 @@ export function drawer(terminal: HTMLElement, open: boolean, full: boolean, done
     else settled();
     if (titleY && heading?.getBoundingClientRect().width && !full) {
       const dy = titleY - heading.getBoundingClientRect().top;
-      if (Math.abs(dy) > 1)
-        play(shell.querySelector('.haze')!, 'mist', [{ transform: translate(0, dy) }, rest], duration, glide);
+      const haze = shell.querySelector('.haze');
+      if (Math.abs(dy) > 1 && haze) play(haze, 'mist', [{ transform: translate(0, dy) }, rest], duration, glide);
     }
     move(duration, glide);
   });

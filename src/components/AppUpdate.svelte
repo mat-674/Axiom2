@@ -1,20 +1,26 @@
 <script lang="ts">
   import { Channel, invoke } from '@tauri-apps/api/core';
-  import { Download, LoaderCircle, RefreshCw } from '@lucide/svelte';
+  import { LoaderCircle, RefreshCw } from '@lucide/svelte';
   import { onMount } from 'svelte';
   import { version } from '../../package.json';
   import { displayVersion, errorText } from '../lib/types.ts';
   import { ws } from '../lib/workspace.svelte.ts';
   import { panel } from '../lib/terminal.svelte.ts';
+  import { devices } from '../lib/devices.svelte.ts';
+  import Modal from './Modal.svelte';
+  import UpdateControls from './UpdateControls.svelte';
 
-  type Release = { version: string; size: number; notes: string; digest: string };
+  type Release = { version: string; digest: string };
   let repo = $state<string | null>();
   let release = $state.raw<Release | null>();
-  let task = $state<'check' | 'install'>();
-  let percent = $state(0);
+  let checking = $state(false);
+  let download = $state.raw<Channel<number>>();
+  let cancelling = $state(false);
+  let percent = $state<number>();
   let error = $state('');
-  let confirm = $state(false);
-  const blocked = $derived(!!task || ws.busy || !!ws.indexing);
+  const blocked = $derived(ws.busy || !!ws.indexing || checking);
+  const locked = $derived(cancelling || (!!download && (percent == null || percent === 100)));
+
   onMount(() => {
     invoke<string | null>('app_update_source')
       .then((value) => (repo = value))
@@ -23,35 +29,54 @@
 
   async function check() {
     if (blocked || !repo) return;
-    task = 'check';
+    checking = true;
     release = undefined;
-    confirm = false;
     error = '';
     try {
       release = await invoke<Release | null>('check_app_update');
     } catch (e) {
       error = errorText(e);
     } finally {
-      task = undefined;
+      checking = false;
     }
   }
-  async function install() {
-    if (blocked || !confirm || !release) return;
-    ws.changing = true;
-    task = 'install';
-    percent = 0;
-    error = '';
+
+  async function cancel() {
+    if (!download) {
+      release = undefined;
+      return;
+    }
+    if (locked) return;
+    cancelling = true;
     try {
-      const progress = new Channel<number>();
-      progress.onmessage = (value) => (percent = value);
+      await invoke('cancel_app_update', { id: download.id });
+    } catch (e) {
+      error = errorText(e);
+      cancelling = false;
+    }
+  }
+
+  async function install() {
+    if (blocked || !release || download) return;
+    // The verified installer restarts Axiom2 without another confirmation.
+    if (ws.hasDraft || devices.hasDrafts() || panel.count) {
+      error = 'Перед обновлением сохраните черновики и закройте вкладки терминала.';
+      release = undefined;
+      return;
+    }
+    ws.changing = true;
+    error = '';
+    const progress = new Channel<number>((value) => {
+      if (download === progress) percent = value;
+    });
+    download = progress;
+    try {
       await invoke('install_app_update', { version: release.version, digest: release.digest, progress });
     } catch (e) {
       error = errorText(e);
-      confirm = false;
-      release = undefined;
     } finally {
-      ws.changing = false;
-      task = undefined;
+      download = release = percent = undefined;
+      cancelling = ws.changing = false;
     }
   }
 </script>
@@ -59,14 +84,8 @@
 <section aria-label="Обновление Axiom2">
   <div class="head">
     <strong>Axiom2 {displayVersion(version)}</strong>
-    {#if task}
-      <span role="status">
-        <LoaderCircle class="spin" size={14} />{task === 'check'
-          ? 'Проверяем выпуск…'
-          : percent === 100
-            ? 'Проверяем установщик…'
-            : `Загрузка · ${percent}%`}
-      </span>
+    {#if checking}
+      <span role="status"><LoaderCircle class="spin" size={14} />Проверяем выпуск…</span>
     {:else if repo}
       <button class="link" disabled={blocked} onclick={check}>
         <RefreshCw size={13} />Проверить обновления Axiom2
@@ -75,29 +94,16 @@
   </div>
   {#if error}<p class="problem" role="alert">{error}</p>
   {:else if repo === null}<p>Локальная сборка без канала обновлений Axiom2.</p>
-  {:else if release === null}<p role="status">Установлена последняя стабильная версия Axiom2.</p>
-  {:else if release}
-    <p>
-      Доступна версия {displayVersion(release.version)} ({Math.ceil(release.size / 1048576)} МиБ). GitHub: {repo}
-    </p>
-    {#if release.notes}<div class="notes">{release.notes}</div>{/if}
-    {#if task === 'install'}<progress max="100" value={percent} aria-label="Загрузка Axiom2"></progress>
-    {:else if confirm}
-      <p>
-        После проверки установщика Axiom2 закроется и запустится мастер обновления. Несохранённые черновики
-        будут потеряны.{panel.count ? ` Закроются вкладки терминала (${panel.count}) и их процессы.` : ''}
-      </p>
-      <div class="actions">
-        <button class="secondary compact" onclick={() => (confirm = false)}>Отмена</button>
-        <button class="primary compact" disabled={blocked} onclick={install}>Скачать и закрыть Axiom2</button>
-      </div>
-    {:else}
-      <button class="secondary compact" disabled={blocked} onclick={() => (confirm = true)}>
-        <Download size={14} />Обновить Axiom2 до {displayVersion(release.version)}
-      </button>
-    {/if}
-  {:else if repo}<p>Стабильные выпуски GitHub: {repo}. Проверка вручную.</p>{/if}
+  {:else if release === null}<p role="status">Установлена последняя стабильная версия Axiom2.</p>{/if}
 </section>
+
+{#if release}
+  <Modal label={`Обновление Axiom2 до ${displayVersion(release.version)}`} close={cancel}>
+    <div class="update">
+      <UpdateControls update={install} {cancel} busy={!!download} disabled={blocked} {locked} {percent} />
+    </div>
+  </Modal>
+{/if}
 
 <style>
   section {
@@ -117,24 +123,15 @@
   span {
     color: var(--accent);
   }
-  p,
-  .notes {
+  p {
     margin: 8px 0;
     line-height: 1.5;
     overflow-wrap: anywhere;
   }
-  .notes {
-    white-space: pre-wrap;
-    max-height: 125px;
-    overflow: auto;
-    user-select: text;
-    padding: 10px 12px;
-    border-radius: 9px;
-    background: var(--input);
-    color: var(--sub);
+  :global(dialog):has(.update) {
+    width: min(344px, 92vw);
   }
-  progress {
-    width: 100%;
-    accent-color: var(--accent);
+  .update {
+    padding: 24px;
   }
 </style>

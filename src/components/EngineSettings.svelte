@@ -47,6 +47,7 @@
       }
       available = undefined;
       await ws.readRuntimes();
+      ws.setLocal(true);
       message = `Встроенный Pi ${ws.runtimes.version} готов к работе.`;
       ws.changing = false;
       if (ws.runtime === 'bundled' && ws.cwd) await ws.reload();
@@ -62,6 +63,19 @@
 </script>
 
 <h4>Движок</h4>
+{#if ws.runtimes.bundled || ws.runtimes.system}
+  <label>
+    <input
+      type="checkbox"
+      checked={ws.local}
+      disabled={ws.busy || !!ws.projects.length || !!panel.count}
+      onchange={(e) => ws.setLocal(e.currentTarget.checked)}
+    /> Запускать Pi на этом компьютере
+  </label>
+  {#if ws.projects.length || panel.count}<p class="info">
+      Чтобы отключить локальный режим, сначала закройте проекты и терминалы.
+    </p>{/if}
+{/if}
 <div class="options" role="group" aria-label="Движок Pi">
   {#each engines as engine}
     <button
@@ -81,39 +95,37 @@
 {#if panel.count}<p class="info">
     Выбор движка применяется к новым вкладкам терминала. Запущенные процессы продолжат работу со своим Pi.
   </p>{/if}
-{#if ws.runtimes.bundled}
-  <div class="updates">
-    {#if task}
-      <span role="status">
-        <LoaderCircle class="spin" size={14} />
-        {task === 'check'
-          ? 'Проверяем GitHub…'
-          : task === 'install' && percent < 100
-            ? `Загрузка Pi · ${percent}%`
-            : 'Проверяем движок…'}
-      </span>
+<div class="updates">
+  {#if task}
+    <span role="status">
+      <LoaderCircle class="spin" size={14} />
+      {task === 'check'
+        ? 'Проверяем GitHub…'
+        : task === 'install' && percent < 100
+          ? `Загрузка Pi · ${percent}%`
+          : 'Проверяем движок…'}
+    </span>
+  {:else}
+    {#if available}
+      <button class="primary compact" disabled={ws.busy} onclick={() => update('install')}>
+        <Download size={14} />Установить Pi {available}
+      </button>
     {:else}
-      {#if available}
-        <button class="primary compact" disabled={ws.busy} onclick={() => update('install')}>
-          <Download size={14} />Установить Pi {available}
-        </button>
-      {:else}
-        <button class="link" disabled={ws.busy} onclick={() => update('check')}>
-          <RefreshCw size={13} />Проверить обновления Pi
-        </button>
-      {/if}
-      {#if ws.runtimes.rollback}
-        <button class="link" disabled={ws.busy} onclick={() => update('rollback')}>
-          <Undo2 size={14} />Вернуть Pi {ws.runtimes.rollback}
-        </button>
-      {/if}
+      <button class="link" disabled={ws.busy} onclick={() => update('check')}>
+        <RefreshCw size={13} />{ws.runtimes.bundled ? 'Проверить обновления Pi' : 'Найти Pi для установки'}
+      </button>
     {/if}
-  </div>
-  {#if error}<p class="problem" role="alert">{error}</p>{:else}
-    <p class="info" role="status">
-      {message || 'Официальные выпуски GitHub · Обновляется только встроенный движок.'}
-    </p>
+    {#if ws.runtimes.rollback}
+      <button class="link" disabled={ws.busy} onclick={() => update('rollback')}>
+        <Undo2 size={14} />Вернуть Pi {ws.runtimes.rollback}
+      </button>
+    {/if}
   {/if}
+</div>
+{#if error}<p class="problem" role="alert">{error}</p>{:else}
+  <p class="info" role="status">
+    {message || 'Официальные выпуски GitHub · Обновляется только встроенный движок.'}
+  </p>
 {/if}
 <h4>Профиль Pi</h4>
 <div class="options" role="group" aria-label="Профиль Pi">

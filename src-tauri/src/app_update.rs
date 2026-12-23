@@ -6,8 +6,9 @@ use ring::signature::{UnparsedPublicKey, ED25519};
 use semver::Version;
 use serde::Serialize;
 use serde_json::Value;
-use std::{fs, process::Command};
-use tauri::{ipc::Channel, AppHandle};
+use std::{fs, future::Future, path::PathBuf, process::Command, sync::Mutex};
+use tauri::{ipc::Channel, AppHandle, State};
+use tokio::sync::oneshot;
 
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
 const INVALID: &str = "Не удалось проверить стабильный выпуск Axiom2 для Windows x64.";
@@ -45,8 +46,8 @@ fn source() -> Option<Source> {
 #[derive(Serialize)]
 pub struct Release {
     version: String,
+    #[serde(skip)]
     size: u64,
-    notes: String,
     digest: String,
     #[serde(skip)]
     url: String,
@@ -96,12 +97,6 @@ fn release(repo: &str, data: &Value) -> Result<Option<Release>> {
         size,
         url,
         digest: digest.to_ascii_lowercase(),
-        notes: data["body"]
-            .as_str()
-            .unwrap_or_default()
-            .chars()
-            .take(4000)
-            .collect(),
     }))
 }
 
@@ -165,17 +160,59 @@ pub async fn check_app_update() -> Result<Option<Release>> {
     latest(&client()?).await
 }
 
+#[derive(Default)]
+pub struct Downloads(Mutex<Option<(u32, oneshot::Sender<()>)>>);
+
+impl Downloads {
+    async fn run<T>(&self, id: u32, work: impl Future<Output = Result<T>>) -> Result<Option<T>> {
+        let (stop, cancelled) = oneshot::channel();
+        {
+            let mut active = self.0.lock().unwrap();
+            if active.is_some() {
+                return Err("Обновление уже выполняется.".into());
+            }
+            *active = Some((id, stop));
+        }
+        // Dropping the future also closes the response and removes the private staging directory.
+        tokio::select! {
+            biased;
+            _ = cancelled => Ok(None),
+            result = work => {
+                // A cancellation can also arrive during the synchronous final digest check.
+                if self.0.lock().unwrap().take_if(|(current, _)| *current == id).is_none() {
+                    return Ok(None);
+                }
+                result.map(Some)
+            }
+        }
+    }
+
+    fn cancel(&self, id: u32) {
+        if let Some((_, stop)) = self
+            .0
+            .lock()
+            .unwrap()
+            .take_if(|(current, _)| *current == id)
+        {
+            let _ = stop.send(());
+        }
+    }
+}
+
 #[tauri::command]
-pub async fn install_app_update(
-    app: AppHandle,
-    version: String,
-    digest: String,
-    progress: Channel<u8>,
-) -> Result<()> {
-    static INSTALLING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let _guard = INSTALLING
-        .try_lock()
-        .map_err(|_| "Обновление уже выполняется.")?;
+pub fn cancel_app_update(downloads: State<'_, Downloads>, id: u32) {
+    downloads.cancel(id);
+}
+
+struct Staged {
+    // Keep this handle through spawn; close it before dropping the temp directory on failure.
+    _file: fs::File,
+    dir: tempfile::TempDir,
+    path: PathBuf,
+}
+
+async fn stage(version: String, digest: String, progress: Channel<u8>) -> Result<Staged> {
+    progress.send(0).map_err(|e| e.to_string())?;
     let client = client()?;
     let asset = latest(&client)
         .await?
@@ -204,11 +241,37 @@ pub async fn install_app_update(
     if crate::runtime::file_digest(&mut staged)? != asset.digest {
         return Err(SIGNATURE.into());
     }
-    Command::new(&path)
-        .current_dir(stage.path())
+    Ok(Staged {
+        _file: staged,
+        dir: stage,
+        path,
+    })
+}
+
+#[tauri::command]
+pub async fn install_app_update(
+    app: AppHandle,
+    downloads: State<'_, Downloads>,
+    version: String,
+    digest: String,
+    progress: Channel<u8>,
+) -> Result<()> {
+    let Some(staged) = downloads
+        .run(progress.id(), stage(version, digest, progress))
+        .await?
+    else {
+        return Ok(());
+    };
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    Command::new(&staged.path)
+        .current_dir(staged.dir.path())
+        .env(
+            "AXIOM2_UPDATE_FROM",
+            format!("{}|{}", std::process::id(), exe.display()),
+        )
         .spawn()
         .map_err(|e| format!("Не удалось запустить мастер: {e}"))?;
-    let _ = stage.keep();
+    let _ = staged.dir.keep();
     app.exit(0);
     Ok(())
 }
@@ -221,6 +284,37 @@ mod tests {
         signature::{Ed25519KeyPair, KeyPair},
     };
     use serde_json::json;
+
+    #[tokio::test]
+    async fn cancel_only_the_active_download_and_allow_retry() {
+        let downloads = Downloads::default();
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().to_owned();
+        let work = async move {
+            let _stage = tmp;
+            std::future::pending::<Result<()>>().await
+        };
+        let transfer = downloads.run(12, work);
+        let cancel = async {
+            downloads.cancel(11);
+            assert!(downloads.run(13, async { Ok(()) }).await.is_err());
+            downloads.cancel(12);
+        };
+        let (result, _) = tokio::join!(biased; transfer, cancel);
+        assert_eq!(result.unwrap(), None);
+        assert!(!path.exists());
+        assert_eq!(downloads.run(14, async { Ok(42) }).await.unwrap(), Some(42));
+        assert_eq!(
+            downloads
+                .run(15, async {
+                    downloads.cancel(15);
+                    Ok(42)
+                })
+                .await
+                .unwrap(),
+            None
+        );
+    }
 
     #[tokio::test]
     async fn uses_release_download_when_github_api_is_rate_limited() {

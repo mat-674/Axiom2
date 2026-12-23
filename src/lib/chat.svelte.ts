@@ -1,7 +1,8 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { SvelteSet } from 'svelte/reactivity';
-import { attach, promptContent, type Attachment } from './attachments.ts';
-import { Rpc, type Wire } from './rpc.ts';
+import { attach, editedContent, promptContent, type Attachment } from './attachments.ts';
+import { RejectedCommand, Rpc, type Wire } from './rpc.ts';
+import { eventStream, type Fragment } from './event-stream.ts';
 import {
   clean,
   promptText,
@@ -24,6 +25,11 @@ import {
   type Usage,
 } from './types.ts';
 import type { Project } from './workspace.svelte.ts';
+import type { Action, HistoryAction } from './device-protocol.ts';
+
+const historyCommand = 'axiom-history-v1';
+const proxyCommand = 'axiom-proxy-v1';
+const providersCommand = 'axiom-providers-v1';
 
 function queuedPrompts(steering: string[], followUp: string[]) {
   return [...steering, ...followUp].map((text) => promptText(splitSkill(text)));
@@ -35,10 +41,35 @@ const idleMs = 5 * 60_000;
 // callback for this conversation. A reconnect gets a fresh channel and generation.
 export class Chat {
   readonly id = crypto.randomUUID();
+  remote?: (action: Action, files?: Attachment[]) => Promise<void>;
+  remoteControl = $state(false);
+  canAttach = $state(true);
+  remoteError = '';
+  archiveSize = 0;
+  earlier = $state<(() => Promise<void>) | undefined>();
+  rowOffset = $state(0);
+  private async control(action: Action) {
+    try {
+      this.error = '';
+      await this.remote!(action);
+    } catch (e) {
+      this.error = errorText(e);
+    }
+  }
   readonly project: Project;
   readonly view = { top: 0, follow: true, limit: 80, first: 0, expanded: new SvelteSet<string>() };
   ready = $state(false);
   connecting = $state(false);
+  private startingAt = $state(0);
+  private cancelled = false;
+  get mobileStart() {
+    return this.startingAt;
+  }
+  cancelStart() {
+    if (!this.startingAt || !this.connecting) return;
+    this.cancelled = true;
+    this.connection?.rpc.close();
+  }
   running = $state(false);
   sending = $state(false);
   changing = $state(false);
@@ -60,9 +91,22 @@ export class Chat {
   error = $state('');
   unread = $state(false);
   failed = $state(false);
+  historyActions = $state(false);
+  private historyAck = '';
+  private catalogCommands = new Set<string>();
+  private catalogAck = '';
+  proxyRevision = $state(0);
+  addedProvider = $state('');
+  private startingRetry = false;
+  private rejected = $state.raw<{ message: string; files: Attachment[] }>();
   draft = $state('');
   mode = $state<'steer' | 'followUp'>('steer');
   attachments = $state.raw<Attachment[]>([]);
+  retryDraft = $derived(
+    !!this.rejected &&
+      this.draft.trim() === this.rejected.message &&
+      this.attachments === this.rejected.files,
+  );
   hasDraft = $derived(!!this.draft || this.attachments.length > 0);
   rows = $state.raw<Row[]>([]);
   streaming = $state.raw<Row[]>([]);
@@ -70,10 +114,14 @@ export class Chat {
   saved = $state.raw<Session>();
   name = $state('');
   title = $derived.by(() => {
-    const title = this.name || this.saved?.title;
-    if (title) return title;
+    if (this.name) return this.name;
+    // The disk index may still hold the first prompt of an abandoned branch.
     const first = this.rows.find((row) => row.kind === 'user');
-    return (first && promptText(first).split('\n\nФайл: "', 1)[0].slice(0, 80)) || 'Новый чат';
+    return (
+      (first && promptText(first).split('\n\nФайл: "', 1)[0].slice(0, 100)) ||
+      this.saved?.title ||
+      'Новый чат'
+    );
   });
   blank = $derived(!this.saved && !this.rows.length && !this.streaming.length && !this.busy && !this.error);
   indicator = $derived(
@@ -105,6 +153,8 @@ export class Chat {
   private transcript = new Transcript();
   private streamTimer = 0;
   private idleTimer = 0;
+  private compactTimer = 0;
+  private compactRetry = '';
   private settled = 0;
   private notification = '';
 
@@ -129,6 +179,7 @@ export class Chat {
     }
   }
   focus() {
+    if (this.remote) return;
     clearTimeout(this.idleTimer);
     this.unread = false;
     if (this.notification) {
@@ -148,6 +199,7 @@ export class Chat {
     }, idleMs);
   }
   close() {
+    this.endCompaction();
     clearTimeout(this.idleTimer);
     clearTimeout(this.streamTimer);
     this.streamTimer = 0;
@@ -160,6 +212,8 @@ export class Chat {
     this.widgets = {};
     this.dialogs = [];
     this.commands = [];
+    this.historyActions = false;
+    this.startingRetry = false;
     this.models = [];
     if (this.saved) {
       this.transcript = new Transcript();
@@ -169,10 +223,14 @@ export class Chat {
     return this.closing;
   }
   async start() {
-    if (this.busy || this.ready) return;
+    if (this.remote || this.busy || this.ready) return;
     this.connecting = true;
     this.error = '';
     const { workspace, cwd } = this.project;
+    this.proxyRevision = workspace.proxyRevision;
+    this.addedProvider = workspace.addedProvider;
+    this.cancelled = false;
+    this.startingAt = workspace.runtimes.android ? Date.now() : 0;
     const previous = this.model;
     const previousLevel = this.level;
     // The disk index can lag behind the last turn, e.g. on an immediate reload.
@@ -180,15 +238,25 @@ export class Chat {
       this.saved?.file ?? (this.file && this.rows.some((r) => r.kind === 'user') ? this.file : null);
     try {
       await this.close();
+      if (this.cancelled) return;
       const generation = crypto.randomUUID();
-      const rpc = new Rpc((record) => invoke<void>('send_pi', { record, generation }));
+      const rpc = new Rpc(
+        (record) => invoke<void>('send_pi', { record, generation }),
+        workspace.runtimes.android ? 150000 : 30000,
+      );
       this.connection = { rpc, generation };
-      const events = new Channel<Wire>();
-      events.onmessage = (event) => {
-        if (this.connection?.rpc !== rpc) return;
-        if (event.type === 'response') rpc.receive(event);
-        else this.event(event, rpc);
-      };
+      const events = new Channel<Wire | Fragment>();
+      events.onmessage = eventStream<Wire>(
+        (event) => {
+          if (this.connection?.rpc !== rpc) return;
+          if (event.type === 'response') rpc.receive(event);
+          else this.event(event, rpc);
+        },
+        () => {
+          if (this.connection?.rpc === rpc)
+            this.error = 'Не удалось прочитать ответ Pi. Переподключитесь к чату.';
+        },
+      );
       await invoke('start_pi', {
         cwd,
         runtime: workspace.runtime,
@@ -197,7 +265,12 @@ export class Chat {
         file,
         events,
       });
-      await this.snapshot(rpc, file);
+      // Under TCG a cold Node process can take longer than the ordinary RPC
+      // deadline. Wait on a single cancellable handshake, not six timers.
+      const initial = workspace.runtimes.android
+        ? await rpc.call<State>('get_state', {}, 15 * 60_000)
+        : undefined;
+      await this.snapshot(rpc, file, initial);
       if (previous) {
         if (this.models.some((m) => m.id === previous.id && m.provider === previous.provider)) {
           if (previous.id !== this.model?.id || previous.provider !== this.model?.provider)
@@ -211,11 +284,13 @@ export class Chat {
           this.error = 'Предыдущая модель недоступна. Выберите другую перед отправкой.';
         }
       }
+      if (this.cancelled) throw Error('Запуск отменён');
       if (this.connection?.rpc === rpc) this.ready = true;
     } catch (e) {
-      this.error = `Не удалось подключиться к Pi. ${errorText(e)}`;
+      if (!this.cancelled && !this.error) this.error = `Не удалось подключиться к Pi. ${errorText(e)}`;
       await this.close().catch(() => {});
     } finally {
+      this.startingAt = 0;
       this.connecting = false;
       if (!this.foreground && this.ready) this.blur();
     }
@@ -226,9 +301,9 @@ export class Chat {
     this.model = s.model ?? undefined;
     this.level = s.thinkingLevel || 'off';
   }
-  private async snapshot(rpc: Rpc, file: string | null) {
+  private async snapshot(rpc: Rpc, file: string | null, initial?: State) {
     const [state, history, catalog, levels, cmd, stats] = await Promise.all([
-      rpc.call<State>('get_state'),
+      initial ?? rpc.call<State>('get_state'),
       rpc.call<{ messages: Message[] }>('get_messages'),
       rpc.call<{ models: LiveModel[] }>('get_available_models'),
       rpc.call<{ levels: string[] }>('get_available_thinking_levels'),
@@ -239,15 +314,71 @@ export class Chat {
       throw Error('Pi открыл другую сессию. Проверьте историю проекта.');
     this.state(state);
     this.running = state.isStreaming || state.isCompacting;
+    if (state.isCompacting) this.startCompaction();
     this.models = catalog.models;
     this.levels = levels.levels;
-    this.commands = cmd.commands;
+    this.historyActions = cmd.commands.some((c) => c.name === historyCommand && c.source === 'extension');
+    this.catalogCommands = new Set(cmd.commands
+      .filter((c) => c.source === 'extension' && (c.name === proxyCommand || c.name === providersCommand))
+      .map((c) => c.name));
+    this.commands = cmd.commands.filter((c) => c.name !== historyCommand && !this.catalogCommands.has(c.name));
     this.stats = stats;
     this.transcript = new Transcript();
+    // Pi's get_messages omits everything summarized by compaction. Ask only
+    // for the archived prefix of this branch; never feed it back to the model.
+    if (history.messages[0]?.role === 'compactionSummary') {
+      try {
+        const archive = await rpc.call<{ messages: Message[] }>('get_entries', {}, 120000);
+        if (rpc !== this.connection?.rpc) return;
+        for (const msg of archive.messages) this.transcript.message(msg, true);
+      } catch {
+        if (rpc !== this.connection?.rpc) return;
+        this.error = 'Pi не вернул историю до сжатия. Показан оставшийся контекст.';
+      }
+    }
+    this.archiveSize = this.transcript.rows.length;
     for (const msg of history.messages) this.transcript.message(msg, true);
     this.rows = this.transcript.rows.slice();
+    this.failed = this.rows.at(-1)?.kind === 'error';
     this.updateStream();
     if (this.file) await this.project.list();
+  }
+  // Only additive profile changes are hot-loaded. Replacing a URL or a key
+  // still invalidates the worker so it cannot keep using an old model object.
+  async refreshCatalog(kind: 'proxy' | 'providers') {
+    const rpc = this.connection?.rpc;
+    if (!rpc || this.remote || this.busy || !this.ready) return;
+    const { workspace } = this.project;
+    const direct = kind === 'providers';
+    const command = direct ? providersCommand : proxyCommand;
+    if (direct) this.addedProvider = workspace.addedProvider;
+    else this.proxyRevision = workspace.proxyRevision;
+    this.changing = true;
+    this.catalogAck = '';
+    try {
+      // A slash command unknown to Pi would be sent to a model as a prompt.
+      if (!this.catalogCommands.has(command)) throw Error('Не найдена команда обновления моделей');
+      const response = await rpc.call<{ disposition: string }>(`refresh_${kind}`, {}, 20000);
+      if (this.catalogAck !== command || response.disposition !== 'handled') throw Error('Pi не обновил модели');
+      const catalog = await rpc.call<{ models: LiveModel[] }>('get_available_models');
+      if (this.connection?.rpc !== rpc) return;
+      this.models = catalog.models;
+      if (direct && !this.models.some((m) => m.provider === this.addedProvider))
+        throw Error('Pi не вернул модели нового провайдера');
+      if (this.model?.provider === 'axiom-cliproxy') {
+        this.model = this.models.find((m) => m.provider === 'axiom-cliproxy' && m.id === this.model?.id);
+      }
+    } catch (e) {
+      if (this.connection?.rpc === rpc) {
+        if (direct) {
+          this.notify(`${errorText(e)}. Переподключаем Pi.`);
+          await this.close();
+        } else this.notify(`${errorText(e)}. Повторите обновление моделей.`);
+      }
+    } finally {
+      this.changing = false;
+      if (direct && !this.connection && this.foreground && workspace.local) void this.start();
+    }
   }
   private async refresh(rpc: Rpc) {
     try {
@@ -282,6 +413,12 @@ export class Chat {
     this.state(await rpc.call<State>('get_state'));
   }
   async select(model: LiveModel | string) {
+    if (this.remote)
+      return this.control(
+        typeof model === 'string'
+          ? { op: 'level', level: model }
+          : { op: 'select', model: model.id, provider: model.provider },
+      );
     const rpc = this.connection?.rpc;
     if (!rpc || this.busy || !this.ready) return;
     this.changing = true;
@@ -298,6 +435,10 @@ export class Chat {
     }
   }
   async attachFiles(files: File[]) {
+    if (!this.canAttach) {
+      this.error = 'Для отправки вложений обновите Axiom2 на устройстве выполнения.';
+      return;
+    }
     if (!files.length || !this.ready || this.attaching || this.connecting || this.changing || this.sending)
       return;
     this.attaching = true;
@@ -312,7 +453,31 @@ export class Chat {
   }
   async submit() {
     const message = this.draft.trim();
-    const files = this.attachments;
+    if (this.remote) {
+      const files = this.attachments;
+      if ((!message && !files.length) || this.sending || this.attaching) return;
+      this.sending = true;
+      this.error = '';
+      this.rejected = undefined;
+      this.draft = '';
+      this.attachments = [];
+      try {
+        await this.remote({ op: 'prompt', text: message, mode: this.mode }, files);
+      } catch (e) {
+        if (e instanceof RejectedCommand && !this.running) this.rejected = { message, files };
+        this.error = errorText(e);
+        this.attachments = files;
+        this.draft = [message, this.draft].filter(Boolean).join('\n');
+      } finally {
+        this.sending = false;
+      }
+      return;
+    }
+    await this.deliver(message, this.mode, true);
+  }
+  // Peer input is a separate submission. Never consume a local draft or its files.
+  async deliver(message: string, mode: 'steer' | 'followUp', local = false, incoming: Attachment[] = []) {
+    const files = local ? this.attachments : incoming;
     const rpc = this.connection?.rpc;
     if (
       (!message && !files.length) ||
@@ -324,26 +489,32 @@ export class Chat {
       this.connecting ||
       this.stopping ||
       this.project.workspace.changing
-    )
+    ) {
+      if (!local) throw Error('Чат пока не готов к отправке');
       return;
+    }
     if (
       !this.routable &&
       !this.commands.some((c) => c.source === 'extension' && message.split(/\s/, 1)[0] === `/${c.name}`)
     ) {
+      if (!local) throw Error('Выберите доступную модель перед отправкой.');
       this.error = 'Выберите доступную модель перед отправкой.';
       return;
     }
     const settled = this.settled;
     this.sending = true;
     this.error = '';
-    this.draft = '';
-    this.attachments = [];
+    if (local) {
+      this.rejected = undefined;
+      this.draft = '';
+      this.attachments = [];
+    }
     try {
       const response = await rpc.call<{ disposition: string }>(
         'prompt',
         {
           ...promptContent(message, files, this.imagesAllowed),
-          ...(this.running ? { streamingBehavior: this.mode } : {}),
+          ...(this.running ? { streamingBehavior: mode } : {}),
         },
         300000,
       );
@@ -351,6 +522,10 @@ export class Chat {
       // The ACK may arrive before agent_start, or after a very short run.
       if (response.disposition === 'started' && settled === this.settled) this.running = true;
     } catch (e) {
+      if (!local) throw e;
+      // A negative preflight ACK means Pi never accepted this user turn.
+      // Never replay an ambiguous transport timeout as a new user message.
+      if (e instanceof RejectedCommand && !this.running) this.rejected = { message, files };
       this.error = errorText(e);
       this.attachments = files;
       this.draft = [message, this.draft].filter(Boolean).join('\n');
@@ -358,7 +533,66 @@ export class Chat {
       this.sending = false;
     }
   }
+  async historyAction(action: HistoryAction) {
+    if (!this.historyActions || !this.ready || this.busy || this.project.workspace.changing)
+      throw Error('Чат пока не готов к отправке');
+    if (!this.routable) throw Error('Выберите доступную модель перед отправкой.');
+    const row =
+      action.op === 'retry'
+        ? this.rows.at(-1)
+        : this.rows.find((r) => r.kind === 'user' && r.timestamp === action.timestamp);
+    if (!row || row.timestamp !== action.timestamp || (action.op === 'retry' && row.kind !== 'error'))
+      throw Error('История уже изменилась.');
+    if (action.op === 'edit' && !action.text.trim()) throw Error('Введите текст сообщения.');
+    this.sending = true;
+    this.rejected = undefined;
+    this.error = '';
+    try {
+      if (this.remote) return await this.remote(action);
+      const rpc = this.connection!.rpc;
+      const replacement =
+        action.op === 'edit' ? editedContent(row, action.text.trim(), this.imagesAllowed) : null;
+      const settled = this.settled;
+      const command = async (op: HistoryAction['op'] | 'restore') => {
+        const args = `${op} ${action.timestamp}`;
+        this.historyAck = '';
+        const result = await rpc.call<{ disposition: string }>('prompt', {
+          message: `/${historyCommand} ${args}`,
+        });
+        if (result.disposition !== 'handled' || this.historyAck !== args)
+          throw Error(this.error || 'Pi не подтвердил действие с историей.');
+      };
+      this.startingRetry = action.op === 'retry';
+      await command(action.op);
+      if (!replacement) {
+        if (this.startingRetry && settled === this.settled) this.running = true;
+        return;
+      }
+      // Re-read the selected branch (including any archived prefix) before
+      // the new turn starts streaming. Never borrow or overwrite the draft.
+      await this.snapshot(rpc, this.file || null);
+      try {
+        const ack = await rpc.call<{ disposition: string }>('prompt', replacement, 300000);
+        if (ack.disposition === 'started' && settled === this.settled) this.running = true;
+        if (ack.disposition === 'handled') void this.refresh(rpc);
+      } catch (e) {
+        // Preflight failed without appending a turn. An ambiguous timeout is
+        // different: never move the leaf underneath a possibly active request.
+        if (e instanceof RejectedCommand) {
+          await command('restore');
+          await this.snapshot(rpc, this.file || null);
+        }
+        throw e;
+      }
+    } catch (e) {
+      this.startingRetry = false;
+      throw e;
+    } finally {
+      this.sending = false;
+    }
+  }
   async abort() {
+    if (this.remote) return this.control({ op: 'abort' });
     const rpc = this.connection?.rpc;
     if (!rpc || !this.running || this.stopping) return;
     this.stopping = true;
@@ -374,6 +608,7 @@ export class Chat {
     }
   }
   async answer(id: string, fields: Record<string, unknown>) {
+    if (this.remote) return this.control({ op: 'answer', question: id, fields });
     if (!this.dialogs.some((q) => q.id === id)) return;
     this.dialogs = this.dialogs.filter((q) => q.id !== id);
     try {
@@ -400,6 +635,18 @@ export class Chat {
         break;
       }
       case 'setStatus':
+        if (e.statusKey === proxyCommand || e.statusKey === providersCommand) {
+          this.catalogAck = e.statusText === 'ok' ? e.statusKey : '';
+          break;
+        }
+        if (e.statusKey === historyCommand) {
+          this.historyAck = str(e.statusText);
+          break;
+        }
+        if (e.statusKey === 'axiom-compaction' && this.compactTimer) {
+          this.compactRetry = str(e.statusText);
+          break;
+        }
         this.statuses[String(e.statusKey)] = str(e.statusText);
         break;
       case 'setWidget':
@@ -421,25 +668,51 @@ export class Chat {
     this.streaming = this.transcript.streaming();
     this.usage = this.transcript.usage;
   }
+  private startCompaction() {
+    if (this.compactTimer) return;
+    const start = Date.now();
+    const tick = () => {
+      const seconds = Math.floor((Date.now() - start) / 1000);
+      this.phase = `${this.compactRetry || 'Сжатие контекста'} · ${seconds} с`;
+    };
+    tick();
+    this.compactTimer = window.setInterval(tick, 1000);
+  }
+  private endCompaction() {
+    window.clearInterval(this.compactTimer);
+    this.compactTimer = 0;
+    this.compactRetry = '';
+    this.phase = '';
+  }
   private event(e: Wire, rpc: Rpc) {
     switch (e.type) {
       case 'disconnected':
+        this.endCompaction();
         rpc.close();
         this.connection = undefined;
         this.ready = this.running = false;
         this.dialogs = [];
         this.queued = [];
-        this.error = 'Процесс Pi завершился. Проверьте конфигурацию и подключитесь снова.';
+        this.error = typeof e.error === 'string' && e.error
+          ? `Процесс Pi завершился: ${clean(e.error)}`
+          : 'Процесс Pi завершился. Проверьте конфигурацию и подключитесь снова.';
         break;
       case 'agent_start':
+        this.startingRetry = false;
+        this.rejected = undefined;
+        if (this.transcript.rows.at(-1)?.kind === 'error') {
+          this.transcript.rows.pop();
+          this.rows = this.transcript.rows.slice();
+        }
         this.failed = false;
         this.running = true;
         this.phase = 'Pi работает';
         break;
       case 'agent_settled':
+        this.startingRetry = false;
         this.settled++;
         this.running = false;
-        this.phase = '';
+        this.endCompaction();
         this.unread = !this.foreground;
         if (!this.foreground) this.blur();
         void this.refresh(rpc);
@@ -448,10 +721,20 @@ export class Chat {
         this.phase = `Повтор ${e.attempt} из ${e.maxAttempts}`;
         break;
       case 'compaction_start':
-        this.phase = 'Сжатие контекста';
+        // Preflight compaction can precede agent_start and the prompt ACK.
+        if (e.reason !== 'manual') this.running = true;
+        this.startCompaction();
+        break;
+      case 'summarization_retry_scheduled':
+        if (this.compactTimer) this.compactRetry = `Повтор сжатия ${e.attempt} из ${e.maxAttempts}`;
+        break;
+      case 'summarization_retry_finished':
+        this.compactRetry = '';
         break;
       case 'compaction_end':
-        this.phase = 'Pi работает';
+        this.endCompaction();
+        if (this.running) this.phase = 'Pi работает';
+        if (!e.aborted && e.errorMessage) this.error = `Ошибка сжатия: ${clean(String(e.errorMessage))}`;
         break;
       case 'queue_update':
         this.queued = queuedPrompts(e.steering as string[], e.followUp as string[]);
@@ -487,6 +770,12 @@ export class Chat {
         this.ui(e);
         break;
       case 'extension_error':
+        // pi.sendMessage starts asynchronously. A failure during preparation
+        // can precede agent_start and has no corresponding agent_settled.
+        if (this.startingRetry && e.event === 'send_message') {
+          this.startingRetry = this.running = false;
+          this.endCompaction();
+        }
         this.error = String(e.error);
         break;
     }

@@ -57,7 +57,19 @@ export async function attach(current: Attachment[], files: File[], imagesAllowed
 const fileMarker = '\n\nФайл: "';
 export function splitFiles(message: string) {
   const files: { name: string; text: string }[] = [];
-  let end = message.length;
+  // Pi appends resize/omission notes AFTER the last fence when images
+  // accompany text files. Match only these trailing notes; otherwise a
+  // resized phone photo could expose the whole text attachment in a view.
+  const hints = message.lastIndexOf('\n\n[Image');
+  let end =
+    hints >= 0 &&
+    message
+      .slice(hints + 2)
+      .split('\n')
+      .every((line) => /^\[Image(?: omitted: | converted from |: original )[^\]\r\n]{1,512}\]$/.test(line))
+      ? hints
+      : message.length;
+  const notes = message.slice(end);
   while (files.length < 10 && message.endsWith('```', end)) {
     const fenceStart = message.lastIndexOf('\n', end - 1);
     const fence = message.slice(fenceStart + 1, end);
@@ -75,7 +87,23 @@ export function splitFiles(message: string) {
       break;
     }
   }
-  return { text: message.slice(0, end), files };
+  return { text: message.slice(0, end) + notes, files };
+}
+
+// Use the original local payload, never the redacted preview from a peer.
+export function editedContent(
+  row: { text: string; skill?: string; images?: string[] },
+  text: string,
+  imagesAllowed: boolean,
+) {
+  const files: Attachment[] = splitFiles(row.text).files.map((f) => ({ ...f, type: 'text', size: 0 }));
+  for (const url of row.images ?? []) {
+    const comma = url.indexOf(',');
+    const mimeType = url.slice(5, url.indexOf(';'));
+    if (comma < 0 || !imageTypes.includes(mimeType)) throw Error('Не удалось восстановить изображение');
+    files.push({ type: 'image', name: 'Изображение', size: 0, mimeType, data: url.slice(comma + 1) });
+  }
+  return promptContent(row.skill ? `/skill:${row.skill} ${text}` : text, files, imagesAllowed);
 }
 
 export function promptContent(draft: string, attachments: Attachment[], imagesAllowed: boolean) {

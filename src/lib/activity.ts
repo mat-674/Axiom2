@@ -15,7 +15,7 @@ export type Item = Activity | { kind: 'message'; key: string; row: Row; live: bo
 
 // Group before pagination. A turn with hundreds of tools is still one timeline
 // item, and the same key survives replacing streaming deltas with message_end.
-export function timeline(rows: Row[], streaming: Row[]): Item[] {
+export function timeline(rows: Row[], streaming: Row[], offset = 0): Item[] {
   const items: Item[] = [];
   let work: Activity | undefined;
   let previousBatch: { work: Activity; batch: Batch } | undefined;
@@ -31,25 +31,51 @@ export function timeline(rows: Row[], streaming: Row[]): Item[] {
     }
     if (row.kind !== 'thinking' && !row.tool) {
       work = undefined;
-      items.push({ kind: 'message', key: `message:${i}`, row, live });
+      items.push({ kind: 'message', key: `message:${offset + i}`, row, live });
       continue;
     }
     if (!work) {
-      work = { kind: 'activity', key: `activity:${i}`, steps: [], failures: 0 };
+      work = { kind: 'activity', key: `activity:${offset + i}`, steps: [], failures: 0 };
       items.push(work);
     }
     if (row.tool) {
-      const batch: Batch = { kind: 'batch', calls: [row], key: `batch:${i}` };
+      const batch: Batch = { kind: 'batch', calls: [row], key: `batch:${offset + i}` };
       previousBatch = { work, batch };
       work.lastBatch = batch;
       work.steps.push(batch);
       if (row.tool.state === 'failed') work.failures++;
     } else {
-      work.latest = { kind: 'thought', key: `thought:${i}`, row, live };
+      work.latest = { kind: 'thought', key: `thought:${offset + i}`, row, live };
       work.steps.push(work.latest);
     }
   }
   return items;
+}
+
+// Compile the settled history once per commit. A streaming delta can extend
+// the final activity, but it doesn't need new objects for every earlier row.
+export function prepareTimeline(rows: Row[], offset = 0) {
+  const history = timeline(rows, [], offset);
+  const last = history.at(-1);
+  return (streaming: Row[]) => {
+    if (!streaming.length) return history;
+    // Tool calls can straddle plain text. Keep the full grouping rule for
+    // those packets rather than splitting an interleaved batch at the cut.
+    if (streaming.some((r) => r.tool)) return timeline(rows, streaming, offset);
+    const live = timeline([], streaming, offset + rows.length);
+    const first = live[0];
+    let prefix = history.length;
+    if (last?.kind === 'activity' && first?.kind === 'activity') {
+      live[0] = { ...last, steps: last.steps.concat(first.steps), latest: first.latest };
+      prefix--;
+    }
+    return {
+      length: prefix + live.length,
+      slice: (first: number) => first >= prefix
+        ? live.slice(first - prefix)
+        : history.slice(first, prefix).concat(live),
+    };
+  };
 }
 
 export function batchLabel(calls: Row[]) {

@@ -21,6 +21,7 @@
   } from '@lucide/svelte';
   import Signature from './components/Signature.svelte';
   import Universe from './components/Universe.svelte';
+  import Update from './Update.svelte';
 
   type Copy = {
     machine: boolean;
@@ -28,43 +29,86 @@
     version: string;
     action: 'upgrade' | 'repair' | 'newer' | 'unknown';
     removable: boolean;
+    present: boolean;
+    client: boolean;
   };
-  type Info = { version: string; sizeMb: number; userPath: string; machinePath: string; copies: Copy[] };
+  type Info = {
+    version: string;
+    sizeMb: number;
+    userPath: string;
+    machinePath: string;
+    maintenance: boolean;
+    copies: Copy[];
+  };
   const win = getCurrentWindow();
   let info = $state<Info>();
   let machine = $state(false);
   let path = $state('');
   let desktop = $state(false);
+  let withPi = $state(true);
   let step = $state<'choose' | 'install' | 'confirm' | 'remove' | 'done'>('choose');
   let error = $state('');
   let warning = $state('');
   let free = $state<number>();
-  let busy = $derived(step === 'install' || step === 'remove');
-  let selected = $derived(info?.copies.find((copy) => copy.machine === machine));
+  let updating = $state(false);
+  let busy = $derived(updating || step === 'install' || step === 'remove');
+  let only = $derived(info?.copies.length === 1 ? info.copies[0] : undefined);
+  let folder = $derived(path.replace(/\\+$/, ''));
+  let selected = $derived(
+    info?.copies.find(
+      (copy) => (only || copy.machine === machine) && copy.path.toLowerCase() === folder.toLowerCase(),
+    ),
+  );
+  let previous = $derived(selected ?? only);
   let blocked = $derived(
     selected?.action === 'newer' || selected?.action === 'unknown' || info?.copies.length === 2,
   );
+  let compact = $derived(step === 'choose' && !!selected?.present && !blocked && !info?.maintenance);
+  let locked = $derived(!!info?.maintenance && !!selected);
   let defaultPath = $derived((machine ? info?.machinePath : info?.userPath) ?? '');
-  let target = $derived({ path, machine, repair: !!selected });
+  // Use the registered spelling and scope for an exact match, never a partial input path.
+  let target = $derived({
+    path: selected?.path ?? folder,
+    machine: selected?.machine ?? machine,
+    repair: !!selected,
+  });
   let action = $derived(
     !selected ? 'Установить' : selected.action === 'upgrade' ? 'Обновить' : 'Восстановить',
   );
 
-  function select(all: boolean) {
+  function select(all: boolean, copy?: Copy) {
     machine = all;
-    path = selected?.path ?? defaultPath;
+    path = copy?.path ?? defaultPath;
+    if (copy && !compact) withPi = !copy.client;
     error = '';
   }
-  async function refresh() {
+  function selectScope(all: boolean) {
+    const copies = info?.copies;
+    if (copies?.length === 2)
+      select(
+        all,
+        copies.find((copy) => copy.machine === all),
+      );
+    else if (!path || path === defaultPath) select(all);
+    else {
+      // A custom destination chosen via Browse also survives a scope change.
+      machine = all;
+      error = '';
+    }
+  }
+  async function refresh(keepPath = false) {
     try {
       info = await invoke<Info>('setup_info');
-      select(info.copies[0]?.machine ?? false);
+      if (!keepPath) select(info.copies[0]?.machine ?? false, info.copies[0]);
     } catch (e) {
       error = String(e);
     }
   }
   onMount(() => {
     void refresh();
+  });
+  $effect(() => {
+    if (info) void invoke('setup_layout', { compact }).catch((e) => (error = String(e)));
   });
   $effect(() => {
     const args = target;
@@ -101,15 +145,16 @@
       if (step === 'done') {
         await invoke('setup_launch');
         await win.close();
-      } else if (step === 'confirm' && selected?.removable) {
+      } else if (step === 'confirm' && previous?.removable) {
         step = 'remove';
-        await invoke('setup_remove', { path, machine, version: selected.version });
-        desktop = false;
-        await refresh();
+        const { path, machine, version } = previous;
+        await invoke('setup_remove', { path, machine, version });
+        if (selected) desktop = false;
+        await refresh(!selected);
         step = 'choose';
-      } else if (step === 'choose' && free != null && !blocked) {
+      } else if (step === 'choose' && free != null && !blocked && !compact) {
         step = 'install';
-        await invoke('setup_install', { ...target, desktop });
+        await invoke('setup_install', { ...target, desktop, client: !withPi });
         step = 'done';
       }
     } catch (e) {
@@ -125,36 +170,41 @@
 
 <svelte:window
   onkeydown={(e) => {
-    if (e.key === 'Escape') cancel();
+    if (e.key === 'Escape' && !compact) cancel();
   }}
 />
-<div class="shell wizard">
-  <Universe setup />
-  <header data-tauri-drag-region>
-    <span><Monitor size={14} /> Windows x64</span>
-    <button class="icon" aria-label="Свернуть" onclick={() => win.minimize()}><Minus size={17} /></button>
-    <button class="icon danger" aria-label="Закрыть" disabled={busy} onclick={() => win.close()}>
-      <X size={17} />
-    </button>
-  </header>
-  <section class:large={step !== 'choose'}>
-    <div class="hero" data-tauri-drag-region><Signature /></div>
+<div class="shell wizard" class:updater={compact} data-tauri-drag-region>
+  {#if !compact}
+    <Universe setup />
+    <header data-tauri-drag-region>
+      <span><Monitor size={14} /> Windows x64</span>
+      <button class="icon" aria-label="Свернуть" onclick={() => win.minimize()}><Minus size={17} /></button>
+      <button class="icon danger" aria-label="Закрыть" disabled={busy} onclick={() => win.close()}>
+        <X size={17} />
+      </button>
+    </header>
+  {/if}
+  <section class:large={step !== 'choose'} data-tauri-drag-region>
+    {#if !compact}<div class="hero" data-tauri-drag-region><Signature /></div>{/if}
     {#if step === 'choose'}
-      <h1>{selected ? 'Axiom' : 'Установка Axiom'}<sup>2</sup>{selected ? ' уже установлен' : ''}</h1>
-      {#if info}
+      {#if !compact && info}
+        <h1>{selected ? 'Axiom' : 'Установка Axiom'}<sup>2</sup>{selected ? ' уже установлен' : ''}</h1>
         <p class="subtitle">
           {#if selected}Версия {displayVersion(selected.version) || 'неизвестна'} <span>/</span>
-            {machine ? 'Для всех пользователей' : 'Только для меня'}
-          {:else}Версия {displayVersion(info.version)} <span>/</span> Встроенный Pi{/if}
+            {selected.machine ? 'Для всех пользователей' : 'Только для меня'}
+          {:else}Версия {displayVersion(info.version)} <span>/</span>
+            {withPi ? 'Встроенный Pi' : 'Только клиент'}{/if}
         </p>
-        <div class="options">
+      {/if}
+      {#if info}
+        <div class="options" data-tauri-drag-region>
           {#if !selected || info.copies.length === 2}
             <div class="scopes" role="group" aria-label="Для кого установить" use:selection={machine}>
               {#each [false, true] as all}
                 <button
                   class:chosen={machine === all}
                   aria-pressed={machine === all}
-                  onclick={() => select(all)}
+                  onclick={() => selectScope(all)}
                 >
                   {#if all}<UsersRound size={20} />{:else}<UserRound size={20} />{/if}
                   <span>
@@ -166,7 +216,7 @@
               {/each}
             </div>
           {/if}
-          {#if selected}
+          {#if selected && !compact}
             <p class="notice" class:blocked>
               {#if info.copies.length === 2}Найдены две установки. Выберите, какую удалить перед продолжением.
               {:else if selected.action === 'newer'}Установлена более новая версия. Понижение до {displayVersion(
@@ -180,9 +230,13 @@
                   : 'Заново установим файлы приложения'} в этой папке. Настройки и история Pi сохранятся.{/if}
             </p>
           {/if}
-          <div class="location">
+          <div class="location" data-tauri-drag-region>
             <label for="destination">Папка установки</label>
-            {#if !selected && path !== defaultPath}
+            {#if !selected && only}
+              <button class="link" onclick={() => only && select(only.machine, only)}>
+                <RotateCcw size={12} />К установленной копии
+              </button>
+            {:else if !selected && path !== defaultPath}
               <button class="link" onclick={() => select(machine)}>
                 <RotateCcw size={12} />По умолчанию
               </button>
@@ -193,15 +247,18 @@
               id="destination"
               title={path}
               bind:value={path}
-              readonly={!!selected}
+              readonly={locked}
+              disabled={updating}
               spellcheck="false"
               oninput={() => (error = '')}
             />
-            {#if !selected}<button class="secondary" onclick={browse}>
+            {#if !locked}<button class="secondary" disabled={updating} onclick={browse}>
                 <FolderOpen size={16} />Обзор…
               </button>{/if}
           </div>
-          {#if selected && !blocked}
+          {#if compact && selected}
+            <Update copy={selected} bind:busy={updating} disabled={free == null} />
+          {:else if locked && !blocked}
             <small class="hint">Для смены папки или режима сначала удалите приложение.</small>
           {:else if !blocked}
             <small class="hint">
@@ -211,7 +268,11 @@
                 })} ГБ{/if}
             </small>
           {/if}
-          {#if !blocked}
+          {#if !blocked && !compact}
+            <label class="shortcut">
+              <input type="checkbox" bind:checked={withPi} />Установить локальный Pi · без него доступен
+              удалённый клиент
+            </label>
             <label class="shortcut">
               <input type="checkbox" bind:checked={desktop} />Создать ярлык на рабочем столе
             </label>
@@ -224,60 +285,68 @@
         Приложение, встроенный Pi и ярлыки будут удалены.<br />Проекты, настройки, ключи и история сессий
         сохранятся.
       </p>
-      <div class="destination">{path}</div>
+      <div class="destination">{previous?.path}</div>
     {:else if step === 'done'}
       <h1>Всё готово</h1>
       <p class="explanation">
         Axiom<sup>2</sup>
-        {displayVersion(info?.version ?? '')} установлен {machine
+        {displayVersion(info?.version ?? '')} установлен {target.machine
           ? 'для всех пользователей'
           : 'для вашей учётной записи'}.
       </p>
-      <div class="destination"><Check size={17} />{path}</div>
+      <div class="destination"><Check size={17} />{target.path}</div>
     {:else}
       <h1>{step === 'remove' ? 'Удаляем' : selected ? 'Обновляем' : 'Устанавливаем'} Axiom<sup>2</sup></h1>
       <p class="explanation">
-        {machine ? 'Если Windows запросит разрешение, подтвердите действие.' : 'Это займёт несколько секунд.'}
+        {(step === 'remove' ? previous?.machine : target.machine)
+          ? 'Если Windows запросит разрешение, подтвердите действие.'
+          : 'Это займёт несколько секунд.'}
       </p>
       <div class="progress" role="progressbar" aria-label="Выполнение операции"></div>
     {/if}
     {#if error || warning}
       <div role="alert" class="problem">
         {error || warning}
-        {#if error && step === 'choose'}<button class="link" onclick={refresh}>Обновить сведения</button>{/if}
+        {#if error && step === 'choose'}<button class="link" onclick={() => refresh()}>
+            Обновить сведения
+          </button>{/if}
       </div>
     {/if}
   </section>
-  <footer>
-    {#if step === 'choose' && selected?.removable}
-      <button
-        class="ghost remove"
-        onclick={() => {
-          error = '';
-          step = 'confirm';
-        }}
-      >
-        <Trash2 size={15} />Удалить…
-      </button>
-    {/if}
-    {#if !busy}
-      <button class="ghost" onclick={cancel}>
-        {step === 'done' ? 'Закрыть' : step === 'confirm' ? 'Назад' : 'Отмена'}
-      </button>
-      {#if !blocked || step === 'confirm'}
+  {#if !compact}
+    <footer>
+      {#if step === 'choose' && previous?.removable}
         <button
-          class="primary"
-          class:destructive={step === 'confirm'}
-          disabled={step === 'choose' && free == null}
-          onclick={submit}
+          class="ghost remove"
+          onclick={() => {
+            error = '';
+            step = 'confirm';
+          }}
         >
-          {#if machine && step !== 'done'}<ShieldCheck size={17} />{/if}
-          {step === 'done' ? 'Запустить Axiom2' : step === 'confirm' ? 'Удалить' : action}
-          {#if step !== 'confirm'}<ArrowRight size={17} />{/if}
+          <Trash2 size={15} />{selected ? 'Удалить…' : 'Удалить прежнюю копию…'}
         </button>
       {/if}
-    {/if}
-  </footer>
+      {#if !busy}
+        <button class="ghost" onclick={cancel}>
+          {step === 'done' ? 'Закрыть' : step === 'confirm' ? 'Назад' : 'Отмена'}
+        </button>
+        {#if !blocked || step === 'confirm'}
+          <button
+            class="primary"
+            class:destructive={step === 'confirm'}
+            disabled={step === 'choose' && free == null}
+            onclick={submit}
+          >
+            {#if (step === 'confirm' ? previous?.machine : target.machine) && step !== 'done'}<ShieldCheck
+                size={17}
+              />{/if}
+            {step === 'done' ? 'Запустить Axiom2' : step === 'confirm' ? 'Удалить' : action}
+            {#if step !== 'confirm'}<ArrowRight size={17} />{/if}
+          </button>
+        {/if}
+      {/if}
+    </footer>
+  {/if}
 </div>
 
 <style>
@@ -289,6 +358,25 @@
     flex-direction: column;
     border: 1px solid var(--edge);
     border-top-color: var(--plate-edge);
+  }
+  .updater {
+    background: var(--panel);
+    justify-content: center;
+  }
+  .updater section {
+    flex: 0 1 auto;
+    padding: 14px 23px;
+  }
+  .updater .options {
+    margin: 0;
+    animation: none;
+  }
+  .updater .location {
+    margin-top: 0;
+  }
+  .updater .problem {
+    padding: 0;
+    background: none;
   }
   header,
   header span,
@@ -427,6 +515,9 @@
   }
   .field input[readonly] {
     color: var(--sub);
+  }
+  .field input:not(:focus) {
+    text-overflow: ellipsis;
   }
   .hint {
     margin-top: 7px;

@@ -98,7 +98,9 @@ export function parallelFixture() {
     await button('Убрать note0.txt').waitFor();
     assert.ok(await page.locator('button.new').isEnabled());
     assert.ok(await button('parallel-two').isEnabled());
-    assert.ok(await button('Убрать проект из списка: parallel-one').isDisabled());
+    await button('Действия проекта: parallel-one').click();
+    assert.ok(await button('Убрать проект из списка').isDisabled());
+    await button('Закрыть действия проекта').click();
     await page.keyboard.press('Control+n');
     await send('A2');
     assert.equal(await button('Убрать note0.txt').count(), 0);

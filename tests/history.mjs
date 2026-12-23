@@ -48,10 +48,11 @@ export async function checkHistory({
   }
   await reopen([project, other]);
   const open = page.locator('button.chat').filter({ hasText: 'Прочитай sample.txt' });
-  const remove = button('Убрать проект из списка: demo-project');
+  const remove = button('Действия проекта: demo-project');
   const deleteOpen = button('Удалить чат: Прочитай sample.txt');
   const deleteOther = button('Удалить чат: Отдельный чат');
-  await button('Убрать проект из списка: old-project').click();
+  await button('Действия проекта: old-project').click();
+  await button('Убрать проект из списка').click();
   await button('Убрать из списка').click();
   await button('old-project').waitFor({ state: 'detached' });
   assert.deepEqual(await recent(), [project]);
@@ -81,11 +82,13 @@ export async function checkHistory({
   await page.keyboard.press('Control+k');
   await page.getByLabel('Поиск чатов', { exact: true }).fill('Прочитай');
   await page.locator('button.folder.active').click({ button: 'right' });
+  await button('Убрать проект из списка').click();
   await page.getByText('Неотправленный черновик будет потерян.').waitFor();
   await page.screenshot({ path: screenshot('remove-project') });
   await button('Отмена').click();
   assert.equal(await prompt.inputValue(), 'Не трогать текущий чат');
   await remove.click();
+  await button('Убрать проект из списка').click();
   await button('Убрать из списка').click();
   await text('С чего начнём?').waitFor();
   assert.deepEqual(await recent(), []);

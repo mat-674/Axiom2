@@ -46,6 +46,17 @@
       tall = full;
     }
   });
+  const phoneKeys = [
+    ['Esc', '\x1b'],
+    ['Tab', '\t'],
+    ['Ctrl+C', '\x03'],
+    ['Ctrl+D', '\x04'],
+    ['←', '\x1b[D'],
+    ['↑', '\x1b[A'],
+    ['↓', '\x1b[B'],
+    ['→', '\x1b[C'],
+    ['↵', '\r'],
+  ];
   const mono = $derived(fonts.find((f) => f.id === 'mono')!);
   const blocked = $derived(tabs.length >= 8 || ws.connecting || ws.changing || !shells.length);
   const otherProject = $derived(active && active.project !== ws.cwd);
@@ -317,7 +328,19 @@
       <Minus size={16} />
     </button>
   </div>
-  {#if active}
+  {#if active && ws.runtimes.android}
+    <div class="phone-keys" role="group" aria-label="Клавиши терминала">
+      {#each phoneKeys as key}
+        <button
+          disabled={active.status !== 'running'}
+          onpointerdown={(e) => e.preventDefault()}
+          onclick={() => active?.sendKey(key[1])}
+        >
+          {key[0]}
+        </button>
+      {/each}
+    </div>
+  {:else if active}
     <div class="context">
       <span class="environment" class:accent={otherRuntime} title={ws.runtimes[active.profile]}>
         {active.runtime === 'bundled' ? `Встроенный Pi ${active.version ?? ''}` : 'Системный Pi'} · {ws.profileName}
@@ -515,5 +538,47 @@
   }
   .hidden {
     display: none;
+  }
+  .phone-keys {
+    display: flex;
+    gap: 3px;
+    overflow-x: auto;
+    flex-shrink: 0;
+    padding: 4px 8px;
+    scrollbar-width: none;
+  }
+  .phone-keys button {
+    flex: 1 0 auto;
+    min-width: 32px;
+    height: 34px;
+    padding-inline: 5px;
+    font-size: 12px;
+    background: var(--side);
+    color: var(--sub);
+    touch-action: manipulation;
+  }
+  @media (max-width: 720px), (pointer: coarse) and (max-width: 960px) {
+    .toolbar {
+      padding-inline: 6px;
+      gap: 0;
+    }
+    .toolbar .icon,
+    .toolbar .choose {
+      width: 32px;
+      min-width: 32px;
+    }
+    .toolbar .tab-list {
+      flex: 1;
+    }
+    .toolbar .grow,
+    .toolbar .choose {
+      display: none;
+    }
+    .terminal:not(.full) {
+      height: clamp(170px, var(--pane-height), calc(var(--screen) * 0.55));
+    }
+    .surface {
+      padding: 4px 5px 5px 8px;
+    }
   }
 </style>

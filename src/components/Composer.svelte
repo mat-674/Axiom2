@@ -18,8 +18,18 @@
   import ModelPicker from './ModelPicker.svelte';
   import type { Chat } from '../lib/chat.svelte.ts';
   import { imageUrl } from '../lib/attachments.ts';
-  import { levelName } from '../lib/models.ts';
-  let { chat: ws, providers }: { chat: Chat; providers: () => void } = $props();
+  import { levelName } from '../lib/types.ts';
+  let {
+    chat: ws,
+    providers,
+    narrow,
+    offline,
+  }: {
+    chat: Chat;
+    providers: () => void;
+    narrow: boolean;
+    offline: boolean;
+  } = $props();
   let input: HTMLTextAreaElement;
   let files: HTMLInputElement;
   let dragging = $state(false);
@@ -32,7 +42,8 @@
       : [],
   );
   const disabled = $derived(
-    !ws.ready ||
+    offline ||
+      !ws.ready ||
       ws.connecting ||
       ws.changing ||
       ws.sending ||
@@ -45,10 +56,22 @@
   function addFiles(list: FileList | null) {
     if (!list?.length) return;
     void ws.attachFiles(Array.from(list));
-    input.focus();
+    if (!narrow) input.focus();
   }
   onMount(() => {
-    input.focus();
+    // Opening a conversation to read it should not summon the soft keyboard.
+    if (!narrow) input.focus();
+  });
+  // A shrinking textarea keeps its old scrollTop in Chromium until the next
+  // keystroke. Keep a trailing caret visible without changing a selection or IME.
+  $effect(() => {
+    if (!narrow) return;
+    const observer = new ResizeObserver(() => {
+      if (document.activeElement === input && input.selectionStart === input.value.length)
+        input.scrollTop = input.scrollHeight;
+    });
+    observer.observe(input);
+    return () => observer.disconnect();
   });
   // Pi can consume a command, queue it, or send a user row in a later RPC
   // event. Only an appended row in the same live session gets the gesture.
@@ -71,7 +94,7 @@
       const deliver = !ws.running && sendFrom(input);
       pending = deliver ? { offset: ws.rows.length, deliver } : undefined;
       void ws.submit();
-      input.focus();
+      if (!narrow) input.focus();
     }
   }
   function keydown(event: KeyboardEvent) {
@@ -98,6 +121,8 @@
       }
     }
     if (event.key === 'Enter' && !event.shiftKey) {
+      // Gboard's return key inserts a line break. Use the send button on touchscreens.
+      if (ws.project.workspace.runtimes.android && !event.ctrlKey && !event.metaKey) return;
       event.preventDefault();
       send();
     }
@@ -105,10 +130,12 @@
 </script>
 
 <div class="compose">
-  {#each Object.values(ws.widgets).filter(Boolean) as widget}<div class="widget">{widget}</div>{/each}
-  {#if ws.queued.length}<div class="widget ellipsis">
-      В очереди: {ws.queued.length} · {ws.queued.join('; ')}
-    </div>{/if}
+  <div class="widgets">
+    {#each Object.values(ws.widgets).filter(Boolean) as widget}<div class="widget">{widget}</div>{/each}
+    {#if ws.queued.length}<div class="widget ellipsis">
+        В очереди: {ws.queued.length} · {ws.queued.join('; ')}
+      </div>{/if}
+  </div>
   {#if slash.length}
     <div class="slash-menu" use:selection={selected}>
       {#each slash as command, i}
@@ -132,8 +159,8 @@
     ondragover={(event) => {
       if (!event.dataTransfer?.types.includes('Files')) return;
       event.preventDefault();
-      dragging = !disabled;
-      event.dataTransfer.dropEffect = disabled ? 'none' : 'copy';
+      dragging = !disabled && ws.canAttach;
+      event.dataTransfer.dropEffect = dragging ? 'copy' : 'none';
     }}
     ondragleave={(event) => {
       if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)))
@@ -179,8 +206,12 @@
         slashClosed = false;
       }}
       placeholder={ws.running
-        ? 'Уточните задачу, пока Pi работает…'
-        : 'Опишите задачу или введите / для команд…'}
+          ? narrow
+            ? ws.mode === 'followUp' ? 'Сообщение в очередь…' : 'Уточните задачу…'
+            : 'Уточните задачу, пока Pi работает…'
+          : narrow
+            ? 'Сообщение для Pi…'
+            : 'Опишите задачу или введите / для команд…'}
       rows="1"></textarea>
     <div class="controls">
       <input
@@ -198,7 +229,10 @@
         aria-label="Прикрепить файлы"
         {disabled}
         title={ws.imagesAllowed ? 'Прикрепить текст или изображения' : 'Прикрепить текстовые файлы'}
-        onclick={() => files.click()}
+        onclick={() => {
+          if (ws.canAttach) files.click();
+          else ws.error = 'Обновите Axiom2 на устройстве выполнения для отправки вложений.';
+        }}
       >
         {#if ws.attaching}<LoaderCircle class="spin" size={15} />{:else}<Paperclip size={15} />{/if}
       </button>
@@ -206,11 +240,18 @@
         class="icon"
         title="Команды Pi"
         aria-label="Команды Pi"
-        disabled={!ws.commands.length || (!!ws.draft.trim() && !ws.draft.startsWith('/'))}
+        aria-expanded={!!slash.length}
+        hidden={narrow && !ws.commands.length}
+        disabled={!ws.commands.length || (!!ws.draft && !/^\/[^\s]*$/.test(ws.draft))}
+        onpointerdown={(e) => { if (narrow && document.activeElement === input) e.preventDefault(); }}
         onclick={() => {
-          ws.draft = ws.draft === '/' ? '' : '/';
-          slashClosed = false;
-          input.focus();
+          if (ws.draft.length > 1) slashClosed = !slashClosed;
+          else {
+            ws.draft = ws.draft === '/' ? '' : '/';
+            selected = 0;
+            slashClosed = false;
+          }
+          input.focus({ preventScroll: true });
         }}
       >
         <Slash size={15} />
@@ -222,7 +263,7 @@
         title={ws.model
           ? `${ws.project.workspace.providerName(ws.model.provider)} / ${ws.model.id}`
           : 'Добавить провайдера'}
-        disabled={ws.busy}
+        disabled={offline || ws.busy}
         onclick={() => {
           if (ws.models.length) picker = true;
           else providers();
@@ -242,7 +283,7 @@
               {levelName(ws.model, ws.level)}
             </span>{/key}<ChevronDown size={13} /><select
             aria-label="Уровень reasoning"
-            disabled={ws.busy}
+            disabled={offline || ws.busy}
             value={ws.level}
             onchange={(e) => ws.select(e.currentTarget.value)}
           >
@@ -257,14 +298,18 @@
       {#if ws.running}
         <button
           class="ghost mode"
+          aria-label={ws.mode === 'steer' ? 'Уточнить задачу' : 'Отправить в очередь'}
+          aria-pressed={ws.mode === 'followUp'}
+          onpointerdown={(e) => { if (narrow && document.activeElement === input) e.preventDefault(); }}
           title="Как отправить сообщение при работающем агенте"
           onclick={() => (ws.mode = ws.mode === 'steer' ? 'followUp' : 'steer')}
         >
-          <ListPlus size={15} />{ws.mode === 'steer' ? 'Уточнить' : 'В очередь'}
+          {#if narrow && ws.mode === 'steer'}<CornerDownLeft size={16} />{:else}<ListPlus size={16} />{/if}
+          <span class="ellipsis">{ws.mode === 'steer' ? 'Уточнить' : 'В очередь'}</span>
         </button>
         <button
           class="stop"
-          disabled={ws.stopping}
+          disabled={offline || ws.stopping}
           title="Остановить · Esc"
           aria-label="Остановить"
           onclick={() => ws.abort()}
@@ -273,7 +318,15 @@
         </button>
       {/if}
       {#if !ws.running || hasContent}
-        <button class="send" aria-label="Отправить" disabled={!canSend} onclick={send}>
+        <button
+          class="send"
+          aria-label="Отправить"
+          disabled={!canSend}
+          onpointerdown={(event) => {
+            if (narrow && document.activeElement === input) event.preventDefault();
+          }}
+          onclick={send}
+        >
           {#if ws.sending}<LoaderCircle class="spin" size={17} />{:else}<ArrowUp
               size={19}
               strokeWidth={2.2}
@@ -283,7 +336,7 @@
     </div>
   </div>
 </div>
-{#if picker}<ModelPicker chat={ws} close={() => (picker = false)} {providers} />{/if}
+{#if picker}<ModelPicker chat={ws} close={() => (picker = false)} {providers} {offline} />{/if}
 
 <style>
   .compose {
@@ -493,6 +546,124 @@
     }
     .model {
       max-width: 36%;
+    }
+  }
+  @media (max-width: 720px), (pointer: coarse) and (max-width: 960px) {
+    .widgets:not(:empty) {
+      max-height: 40px;
+      margin-bottom: 3px;
+      overflow-y: auto;
+    }
+    .widget {
+      line-height: 20px;
+      margin-bottom: 0;
+    }
+    @container (height < 300px) {
+      .widgets:not(:empty) {
+        max-height: 20px;
+      }
+    }
+    .composer {
+      border-radius: 25px;
+      border-color: color-mix(in srgb, var(--field-edge) 52%, var(--writing));
+      box-shadow: 0 4px 15px -9px var(--depth);
+      transition: border-color 160ms ease, box-shadow 160ms ease;
+    }
+    .composer:has(#prompt:focus) {
+      border-color: var(--tint-edge);
+      box-shadow: 0 2px 18px -8px var(--depth);
+    }
+    #prompt {
+      font-size: max(16px, var(--chat-size));
+      line-height: 1.4;
+      margin: 15px 0 8px;
+      padding-inline: 17px;
+      border: none;
+      max-height: min(7lh, 30cqh);
+    }
+    .attachments {
+      padding: 10px 10px 0;
+      scrollbar-width: none;
+    }
+    .controls {
+      padding: 0 7px 7px;
+      gap: 4px;
+    }
+    .controls button,
+    .controls .level {
+      min-height: 44px;
+      min-width: 42px;
+      gap: 5px;
+      padding-inline: 5px;
+      font-size: 13px;
+    }
+    .controls .icon {
+      color: var(--sub);
+      border-radius: 50%;
+    }
+    .controls .icon:first-of-type { background: var(--hover); }
+    .controls .icon[aria-expanded='true'] { background: var(--tint); color: var(--accent); }
+    .controls .icon :global(svg) { width: 20px; height: 20px; }
+    .controls .send, .controls .stop {
+      width: 44px;
+      min-width: 44px;
+      transition: background-color 155ms ease-out, transform 150ms var(--ease-out);
+    }
+    .controls .stop { background: var(--tint); color: var(--danger); }
+    .controls .send :global(svg) { width: 22px; height: 22px; }
+    .controls .send:disabled { background: var(--hover); color: var(--muted); }
+    .controls .model {
+      flex-shrink: 1;
+      max-width: 60%;
+      padding-inline: 3px;
+      color: var(--fg);
+    }
+    .controls .level {
+      flex-shrink: 0;
+      max-width: 23%;
+      color: var(--accent);
+    }
+    .controls .level select { height: 100%; }
+    .controls .level .ellipsis { font-weight: 525; }
+    @container (height < 410px) {
+      #prompt { margin: 8px 0 4px; }
+      .controls { padding-block-end: 4px; }
+      .controls button, .controls .level { min-height: 40px; min-width: 40px; }
+      .controls .send, .controls .stop { width: 40px; min-width: 40px; }
+    }
+    /* Model and reasoning are locked during a turn. Use the same space to
+       show whether the next message will steer Pi or wait in the queue. */
+    .controls:has(.stop) :is(.model, .level) { display: none; }
+    .controls .mode {
+      flex-shrink: 1;
+      font-size: 13px !important;
+      padding-inline: 9px;
+      border: 1px solid var(--line);
+      border-radius: 20px;
+      color: var(--fg);
+    }
+    .controls .mode[aria-pressed='true'] {
+      color: var(--accent);
+      background: var(--tint);
+    }
+    .controls i, .level :global(.lucide-chevron-down),
+    .controls .model :global(.lucide-box) { display: none; }
+    @container (width < 365px) {
+      .controls { gap: 1px; }
+      .controls .mode { padding-inline: 6px; }
+      .controls .level :global(.lucide-brain) { display: none; }
+      .controls .level { padding-inline: 3px; }
+      .controls:has(.stop):has(.send) .icon[aria-expanded] { display: none; }
+    }
+    .slash-menu {
+      max-height: min(240px, 40cqh);
+    }
+    .slash-menu button {
+      min-height: 44px;
+      gap: 8px;
+    }
+    .slash-menu strong {
+      overflow-wrap: anywhere;
     }
   }
 </style>

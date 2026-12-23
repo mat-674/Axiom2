@@ -56,6 +56,7 @@ Var Scope
 Var Args
 Var UpdateMode
 Var ExistingVersion
+Var ClientOnly
 
 !macro Fail code
   SetErrorLevel ${code}
@@ -161,6 +162,8 @@ Function ValidateTarget
       !insertmacro Fail 12
     ${EndIf}
     !insertmacro CheckUnlocked "$INSTDIR\${APP}"
+    !insertmacro CheckUnlocked "$INSTDIR\axiom-link.exe"
+    !insertmacro CheckUnlocked "$INSTDIR\cli-proxy-api.exe"
     !insertmacro CheckUnlocked "$INSTDIR\pi\pi.exe"
   ${Else}
     ${If} $0 != ""
@@ -217,7 +220,14 @@ Section Install
     InitPluginsDir
     SetOutPath "$PLUGINSDIR"
     File /oname=Axiom2-wizard.exe "{{main_binary_path}}"
-    ExecWait '"$PLUGINSDIR\Axiom2-wizard.exe" --setup "$EXEPATH" {{estimated_size}}' $0
+    ; Only forward our literal switch, never arbitrary arguments into ExecWait.
+    ${GetParameters} $Args
+    ${If} $Args == "/Maintenance"
+      StrCpy $Args " --maintenance"
+    ${Else}
+      StrCpy $Args ""
+    ${EndIf}
+    ExecWait '"$PLUGINSDIR\Axiom2-wizard.exe" --setup "$EXEPATH" {{estimated_size}}$Args' $0
     ${If} ${Errors}
     ${OrIf} $0 != 0
       MessageBox MB_ICONSTOP|MB_OK "Не удалось запустить мастер Axiom2. Проверьте установку Microsoft Edge WebView2."
@@ -227,15 +237,39 @@ Section Install
     SetErrorLevel 0
     Return
   ${EndIf}
-  ; Do not carry an optional WebView2 registry lookup error into the install stage.
+  ; Unattended repairs preserve a client-only install unless explicitly overridden.
+  ReadRegStr $ClientOnly SHCTX "${UNINSTKEY}" "ClientOnly"
+  ${If} $ClientOnly != 1
+    StrCpy $ClientOnly 0
+  ${EndIf}
+  ${GetOptions} $Args "/ClientOnly" $0
+  ${IfNot} ${Errors}
+    StrCpy $ClientOnly 1
+  ${EndIf}
+  ${GetOptions} $Args "/WithPi" $0
+  ${IfNot} ${Errors}
+    StrCpy $ClientOnly 0
+  ${EndIf}
   ClearErrors
   SetOutPath "$INSTDIR"
   File "{{main_binary_path}}"
   {{#each resources_dirs}}
-    CreateDirectory "$INSTDIR\\{{this}}"
+    StrCpy $0 "{{this}}\" 3
+    ${If} $ClientOnly != 1
+    ${OrIf} $0 != "pi\"
+      CreateDirectory "$INSTDIR\\{{this}}"
+    ${EndIf}
   {{/each}}
   {{#each resources}}
-    File /a "/oname={{this.[1]}}" "{{no-escape @key}}"
+    StrCpy $0 "{{this.[1]}}" 3
+    ${If} $ClientOnly == 1
+    ${AndIf} $0 == "pi\"
+      ${If} ${FileExists} "$INSTDIR\\{{this.[1]}}"
+        Delete "$INSTDIR\\{{this.[1]}}"
+      ${EndIf}
+    ${Else}
+      File /a "/oname={{this.[1]}}" "{{no-escape @key}}"
+    ${EndIf}
   {{/each}}
   WriteUninstaller "$INSTDIR\uninstall.exe"
   ${If} ${Errors}
@@ -245,6 +279,7 @@ Section Install
   ; InstallLocation in the Windows uninstall key is the only location we use.
   ClearErrors
   WriteRegStr SHCTX "${UNINSTKEY}" "$Scope" "1"
+  WriteRegStr SHCTX "${UNINSTKEY}" "ClientOnly" "$ClientOnly"
   WriteRegStr SHCTX "${UNINSTKEY}" "MainBinaryName" "${APP}"
   WriteRegStr SHCTX "${UNINSTKEY}" "DisplayName" "${PRODUCTNAME}"
   WriteRegStr SHCTX "${UNINSTKEY}" "DisplayVersion" "${VERSION}"
@@ -320,6 +355,8 @@ FunctionEnd
 
 Section Uninstall
   !insertmacro CheckUnlocked "$INSTDIR\${APP}"
+  !insertmacro CheckUnlocked "$INSTDIR\axiom-link.exe"
+  !insertmacro CheckUnlocked "$INSTDIR\cli-proxy-api.exe"
   !insertmacro CheckUnlocked "$INSTDIR\pi\pi.exe"
   !insertmacro RemoveShortcut "$SMPROGRAMS"
   !insertmacro RemoveShortcut "$DESKTOP"

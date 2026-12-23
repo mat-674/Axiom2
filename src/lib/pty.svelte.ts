@@ -194,6 +194,11 @@ export class PtyTab {
     this.resize();
     this.terminal.focus();
   }
+  sendKey(data: string) {
+    if (this.disposed || this.status !== 'running') return;
+    this.terminal.input(data, true);
+    this.focus();
+  }
   selection() {
     return this.terminal.getSelection();
   }

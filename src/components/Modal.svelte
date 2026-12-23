@@ -7,13 +7,14 @@
 
 <script lang="ts">
   import { onMount, tick, type Snippet } from 'svelte';
-  import { portal } from '../lib/motion.ts';
+  import { portal, swipeAway } from '../lib/motion.ts';
   let {
     label,
     children,
     close,
     large = false,
-  }: { label: string; children: Snippet; close: () => void; large?: boolean } = $props();
+    pull = false,
+  }: { label: string; children: Snippet; close: () => void; large?: boolean; pull?: boolean } = $props();
   let element: HTMLDialogElement;
   const trigger = document.activeElement;
   onMount(() => {
@@ -34,6 +35,7 @@
 
 <dialog
   bind:this={element}
+  use:swipeAway={close}
   transition:portal|global={trigger}
   class:large
   aria-label={label}
@@ -45,7 +47,10 @@
     if (event.target === element) close();
   }}
 >
-  <div class="surface">{@render children()}</div>
+  <div class="surface">
+    {#if pull}<button class="pull" aria-label="Свернуть панель" onclick={close}></button>{/if}
+    {@render children()}
+  </div>
 </dialog>
 
 <style>
@@ -86,10 +91,61 @@
     display: flex;
     flex-direction: column;
   }
+  .pull { display: none; }
+  @media (max-width: 720px), (pointer: coarse) and (max-width: 960px) {
+    dialog .surface .pull {
+      display: grid;
+      place-items: center;
+      min-height: 28px;
+      flex: none;
+      touch-action: none;
+      cursor: grab;
+      outline-offset: -3px;
+    }
+    .pull::before {
+      content: '';
+      width: 40px;
+      height: 4px;
+      border-radius: 4px;
+      background: color-mix(in srgb, var(--muted) 55%, transparent);
+    }
+    @media (max-height: 350px) {
+      dialog .surface .pull { min-height: 18px; }
+    }
+    dialog {
+      inset-block: var(--view-top, 0px) calc(100dvh - var(--screen) - var(--view-top, 0px));
+      width: min(540px, 100vw);
+      max-width: none;
+      margin-block: auto 0;
+      max-height: calc(var(--screen) - 12px);
+      border: 1px solid var(--line);
+      border-bottom: none;
+      border-radius: 24px 24px 0 0;
+    }
+    dialog:global([inert]) {
+      inset-block: var(--view-top, 0px) calc(100dvh - var(--screen) - var(--view-top, 0px));
+    }
+    .surface {
+      max-height: calc(var(--screen) - 14px);
+      overscroll-behavior: contain;
+    }
+    dialog.large {
+      width: 100%;
+      max-height: var(--screen);
+      border: none;
+      border-radius: 0;
+    }
+    dialog.large .surface {
+      max-height: var(--screen);
+    }
+  }
   dialog::backdrop {
     background: var(--shade);
     backdrop-filter: blur(6px) saturate(0.4);
     animation: negative var(--dur-short) var(--ease-out);
+  }
+  @media (max-width: 720px), (pointer: coarse) and (max-width: 960px) {
+    dialog::backdrop { backdrop-filter: none; }
   }
   dialog:global([inert])::backdrop {
     pointer-events: none;

@@ -27,6 +27,7 @@
   import AppUpdate from './AppUpdate.svelte';
   import Modal from './Modal.svelte';
   import ProviderEditor from './ProviderEditor.svelte';
+  import ProxySettings from './ProxySettings.svelte';
 
   type Section = 'providers' | 'extensions' | 'general';
   let {
@@ -34,7 +35,8 @@
     close,
     light,
     toggleTheme,
-  }: { initial: Section | 'mcp'; close: () => void; light: boolean; toggleTheme: () => void } = $props();
+    localPi,
+  }: { initial: Section | 'mcp'; close: () => void; light: boolean; toggleTheme: () => void; localPi: () => void } = $props();
   let section = $state<Section>(untrack(() => (initial === 'mcp' ? 'extensions' : initial)));
   let mcp = $state(untrack(() => initial === 'mcp'));
   let editor = $state.raw<Provider>();
@@ -45,9 +47,16 @@
     { id: 'general', title: 'Общие', icon: Settings2 },
   ] as const;
   const live = $derived(
-    [...new Set(ws.models.map((m) => m.provider))].filter((id) => !ws.providers.some((p) => p.id === id)),
+    [...new Set(ws.models.map((m) => m.provider))].filter(
+      (id) => id !== 'axiom-cliproxy' && !ws.providers.some((p) => p.id === id),
+    ),
   );
-  const editing = $derived(ws.changing || ws.connecting);
+  const editing = $derived(ws.changing || (!ws.runtimes.android && ws.connecting));
+  const canAdd = $derived(ws.runtimes.android ? !ws.changing : !ws.busy);
+  function manageLinux() {
+    close();
+    localPi();
+  }
   const hide = () => {
     if (!editing) {
       if (editor) editor = undefined;
@@ -68,10 +77,16 @@
       error = errorText(e);
     }
   }
-  async function refresh() {
+  async function refresh(added?: string) {
     editor = undefined;
-    await navigate(section);
+    if (added && ws.runtimes.android) {
+      ws.addedProvider = added;
+      await navigate(section);
+      if (!error) ws.notify('Провайдер добавлен');
+      return;
+    }
     if (ws.cwd) await ws.reload();
+    await navigate(section);
     if (!error && !ws.error) ws.notify('Настройки Pi обновлены');
   }
   async function remove(provider: Provider) {
@@ -116,7 +131,11 @@
       >
         <h2>{sections.find((s) => s.id === section)?.title}</h2>
         {#if error}<p class="problem" role="alert">{error}</p>{/if}
-        {#if ws.busy && !editing}<p class="hint">Изменения будут доступны, когда Pi закончит работу.</p>{/if}
+        {#if ws.busy && !editing && !ws.packageTask}
+          <p class="hint">{section === 'providers' && ws.runtimes.android
+            ? 'Можно добавить провайдера. Занятые чаты обновят модели после ответа Pi.'
+            : 'Изменения профиля будут доступны, когда Pi закончит работу.'}</p>
+        {/if}
         {#if section === 'providers'}
           <p>
             {ws.profileName} · {ws.profile === 'axiom'
@@ -125,12 +144,13 @@
           </p>
           <button
             class="primary"
-            disabled={ws.busy}
+            disabled={!canAdd}
             onclick={() =>
               (editor = { name: '', baseUrl: '', api: 'openai-completions', models: [], hasKey: false })}
           >
             <Plus size={16} /> Добавить провайдера
           </button>
+          <ProxySettings />
           {#each ws.providers as p (p.id)}
             <div class="card">
               <div class="line">
@@ -185,13 +205,25 @@
           {#if live.length}
             <h4>Другие подключения Pi</h4>
             {#each live as id}<div class="line rule">
-                <Box size={16} /><span class="grow ellipsis">{id}</span><small>
+                <Box size={16} /><span class="grow ellipsis">{ws.providerName(id)}</span><small>
                   Моделей: {ws.models.filter((m) => m.provider === id).length}
                 </small>
               </div>{/each}
             <p class="hint">Эти подключения настраиваются самим Pi или его расширениями.</p>
           {/if}
         {:else if section === 'extensions'}
+          {#if ws.runtimes.android}
+            {#if ws.local}
+              <PackageSettings {close} />
+            {:else}
+              <div class="empty">
+                <Puzzle size={24} />
+                <h3>Расширения на телефоне</h3>
+                <p>Пакеты и скиллы устанавливаются в Alpine для всех локальных проектов. Откройте Linux, чтобы увидеть список или установить пакет.</p>
+                <button class="primary" onclick={manageLinux}>Локальный Pi</button>
+              </div>
+            {/if}
+          {:else}
           <div class="tabs" role="group" aria-label="Раздел расширений" use:selection={mcp}>
             <button disabled={editing} aria-pressed={!mcp} onclick={() => (mcp = false)}>
               Пакеты и скиллы
@@ -199,9 +231,15 @@
             <button disabled={editing} aria-pressed={mcp} onclick={() => (mcp = true)}>MCP-серверы</button>
           </div>
           {#if mcp}<McpSettings />{:else}<PackageSettings {close} />{/if}
+          {/if}
         {:else}
-          <AppUpdate />
-          <EngineSettings />
+          {#if !ws.runtimes.android}<AppUpdate />
+            <EngineSettings />{:else}<button
+              class="link"
+              onclick={manageLinux}
+            >
+              Локальный Pi · управление образом
+            </button>{/if}
           <h4>Оформление</h4>
           <div class="line">
             <span class="grow">Тема окна</span><button class="secondary" onclick={toggleTheme}>
@@ -378,5 +416,70 @@
   }
   .hint {
     font-size: 12px;
+  }
+  @media (max-width: 720px), (pointer: coarse) and (max-width: 960px) {
+    .layout {
+      flex-direction: column;
+      height: var(--screen);
+    }
+    .layout aside {
+      flex-direction: row;
+      width: 100%;
+      padding: 5px 48px 5px 6px;
+      gap: 4px;
+      border: none;
+      border-bottom: 1px solid var(--rail-edge);
+    }
+    aside h3,
+    aside small,
+    .body h2,
+    .layout aside .chosen::before,
+    .card .badge {
+      display: none;
+    }
+    .layout aside button {
+      flex: 1 1 auto;
+      justify-content: center;
+      min-height: 38px;
+      padding: 0 6px;
+      font-size: 13px;
+      gap: 6px;
+    }
+    .layout aside button {
+      min-width: 0;
+      padding-inline: 3px;
+      font-size: clamp(12px, 3.55vw, 14px);
+    }
+    .empty .primary { margin-top: 16px; }
+    aside:has(button:nth-of-type(3)) button :global(svg) {
+      display: none;
+    }
+    .cross {
+      width: 40px;
+      height: 40px;
+      right: 3px;
+      top: 4px;
+    }
+    .body {
+      min-height: 0;
+      padding: 12px;
+    }
+    .body p {
+      margin: 6px 0 12px;
+    }
+    .body h4 {
+      margin: 16px 0 8px;
+    }
+    .card,
+    .empty {
+      padding: 10px;
+    }
+    .line {
+      gap: 4px;
+    }
+    .caption {
+      margin-top: 8px;
+      flex-wrap: wrap;
+    }
   }
 </style>
